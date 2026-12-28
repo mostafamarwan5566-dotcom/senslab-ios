@@ -196,6 +196,24 @@ final class SensLabTests: XCTestCase {
         XCTAssertEqual(upgraded.activeScopes.count, Scope.allCases.count)
     }
 
+    func testGyroMapperSignsAndBothAxes() {
+        // Steering wheel to the right (negative z-rate) should turn aim to the right.
+        let right = GyroMapper.delta(rateZ: -1.0, rateY: 0, landscapeRight: false, factor: 1.0, dt: 0.5)
+        XCTAssertGreaterThan(right.yawDeg, 0)
+        XCTAssertEqual(right.pitchDeg, 0, accuracy: 0.0001)
+        // Horizontal axis responds to rate.y (not rate.x) in landscape.
+        let leftTilt = GyroMapper.delta(rateZ: 0, rateY: 1.0, landscapeRight: false, factor: 1.0, dt: 0.5)
+        let leftTiltLeft = GyroMapper.delta(rateZ: 0, rateY: 1.0, landscapeRight: true, factor: 1.0, dt: 0.5)
+        XCTAssertNotEqual(leftTilt.pitchDeg, 0)
+        XCTAssertEqual(leftTilt.pitchDeg, -leftTiltLeft.pitchDeg, accuracy: 0.0001)
+        let xRateIgnored = GyroMapper.delta(rateZ: 0, rateY: 0, landscapeRight: false, factor: 1.0, dt: 0.5)
+        XCTAssertEqual(xRateIgnored.yawDeg, 0)
+        XCTAssertEqual(xRateIgnored.pitchDeg, 0)
+        // Yaw is identical in both landscape orientations (rotation around screen normal).
+        let rightLandscape = GyroMapper.delta(rateZ: -1.0, rateY: 0, landscapeRight: true, factor: 1.0, dt: 0.5)
+        XCTAssertEqual(right.yawDeg, rightLandscape.yawDeg, accuracy: 0.0001)
+    }
+
     @MainActor
     func testPresetsSaveApplyDelete() {
         let model = AppModel.shared

@@ -33,14 +33,71 @@ struct TestView: View {
     @State private var transitionTask: Task<Void, Never>?
     @State private var showFirePulse = false
     @State private var muzzleFlash = 0.0
-    @State private var gyroAvailable = false
-    @State private var gyroActive = false
+    @StateObject private var gyro = GyroController()
     @State private var aimAssistBump: Double = 0
+    @State private var targetHitFlash: CGFloat = 0
+    @State private var targetRecoilKick: CGFloat = 0
+    @State private var targetFiring = false
+    @State private var hitMarkers: [HitMarker] = []
+    @State private var damageNumbers: [DamageNumber] = []
+    @State private var bursts: [HitBurst] = []
+    @State private var tracers: [Tracer] = []
+    @State private var banner: BannerState?
+    @State private var bannerStart: Double = -10
+    @State private var hitStreak = 0
+    @State private var lastHitTime = Date.distantPast
+    @State private var lastHeadshot = false
+    @State private var lastShotTime: Double = -10
+    @State private var lastHitTimeV: Double = -10
+    @State private var inputMove: Double = 0
+    @State private var strafeInput: Double = 0
+    @State private var lastInputTime: Double = -10
+
+    struct HitMarker: Identifiable {
+        let id = UUID()
+        let point: CGPoint
+        let kill: Bool
+        let scale: CGFloat
+        let start: Double
+    }
+
+    struct DamageNumber: Identifiable {
+        let id = UUID()
+        let point: CGPoint
+        let text: String
+        let isHead: Bool
+        let scale: CGFloat
+        let start: Double
+    }
+
+    struct HitBurst: Identifiable {
+        let id = UUID()
+        let point: CGPoint
+        let start: Double
+        let seed: Double
+        let isHead: Bool
+        let dust: Bool
+        let scale: CGFloat
+    }
+
+    struct Tracer: Identifiable {
+        let id = UUID()
+        let from: CGPoint
+        let to: CGPoint
+        let start: Double
+        let scale: CGFloat
+    }
+
+    struct BannerState: Equatable {
+        let text: String
+        let kill: Bool
+    }
 
     private let halfYaw = 45.0
     private let halfPitch = 26.0
     private let hitRadius = 6.0
-    private let motion = CMMotionManager()
+
+    private var gyroAvailable: Bool { gyro.isAvailable }
 
     private var levelCount: Int { CalibrationEngine.levelOffsets.count }
     private var targetsPerLevel: Int { CalibrationEngine.targetsPerLevel }
@@ -52,6 +109,7 @@ struct TestView: View {
             GeometryReader { geo in
                 ZStack {
                     scene(size: geo.size)
+                    Color.clear
                         .contentShape(Rectangle())
                         .gesture(lookGesture(size: geo.size))
                     hud
@@ -72,8 +130,15 @@ struct TestView: View {
         }
         .ignoresSafeArea()
         .onAppear {
-            gyroAvailable = motion.isDeviceMotionAvailable
+            #if DEBUG
+            if UserDefaults.standard.bool(forKey: "senslab.debugTest"), phase == .intro {
+                startTest()
+            } else {
+                startGyroIfNeeded()
+            }
+            #else
             startGyroIfNeeded()
+            #endif
         }
         .onDisappear {
             stopGyro()
@@ -84,49 +149,87 @@ struct TestView: View {
     // MARK: - Scene
 
     private func scene(size: CGSize) -> some View {
-        Canvas { context, canvasSize in
-            SceneArt.drawWorld(
-                in: &context,
-                size: canvasSize,
-                cameraYaw: cameraYaw,
-                cameraPitch: cameraPitch,
-                halfYaw: halfYaw,
-                halfPitch: halfPitch
-            )
-            if phase == .playing || phase == .transition {
-                let point = SceneArt.screenPoint(
-                    yaw: targetYaw,
-                    pitch: targetPitch,
+        TimelineView(.animation) { timeline in
+            Canvas { context, canvasSize in
+                let t = timeline.date.timeIntervalSinceReferenceDate
+                let sinceShot = t - lastShotTime
+                let recoil = (sinceShot >= 0 && sinceShot < 1.2) ? exp(-sinceShot * 9.0) : 0
+                let sinceHit = t - lastHitTimeV
+                let flinch = (sinceHit >= 0 && sinceHit < 1.2) ? exp(-sinceHit * 6.5) : 0
+                let firing = recoil > 0.16
+                let inputAge = max(0, t - lastInputTime)
+                let move = max(0, min(1, inputMove * exp(-inputAge * 5.0)))
+                let strafe = strafeInput * exp(-inputAge * 3.0)
+                let scale = min(canvasSize.height / 390.0, 1.6)
+
+                SceneArt.drawSkyAndGround(
+                    in: &context,
+                    size: canvasSize,
                     cameraYaw: cameraYaw,
                     cameraPitch: cameraPitch,
-                    size: canvasSize,
                     halfYaw: halfYaw,
-                    halfPitch: halfPitch
+                    halfPitch: halfPitch,
+                    time: t
                 )
-                let enemyHeight = canvasSize.height * 0.34
-                SceneArt.drawEnemy(in: &context, at: point, height: enemyHeight, hitRatio: 0.34)
-            }
-            let bob = sin(Date().timeIntervalSinceReferenceDate * 2.2) * 1.6
-            SceneArt.drawPlayer(in: &context, size: canvasSize, mode: settings.cameraMode, recoilKick: CGFloat(muzzleFlash * 6), bob: CGFloat(bob))
-            let center = CGPoint(x: canvasSize.width / 2, y: canvasSize.height / 2)
-            let scale = min(canvasSize.height / 390.0, 1.6)
-            SceneArt.drawCrosshair(in: &context, at: center, scale: scale)
-            if muzzleFlash > 0.05 {
-                let flashPoint = CGPoint(x: canvasSize.width / 2 + 4, y: canvasSize.height / 2 - 6)
-                SceneArt.drawMuzzleFlash(in: &context, at: flashPoint, scale: scale * 1.6, seed: muzzleFlash)
-            }
-            // Dark corner vignette
-            context.fill(
-                Path(CGRect(origin: .zero, size: canvasSize)),
-                with: .radialGradient(
-                    Gradient(colors: [.clear, .clear, Color.black.opacity(0.35)]),
-                    center: CGPoint(x: canvasSize.width / 2, y: canvasSize.height / 2),
-                    startRadius: 0,
-                    endRadius: max(canvasSize.width, canvasSize.height) * 0.72
+                if phase == .playing || phase == .transition {
+                    let point = SceneArt.screenPoint(
+                        yaw: targetYaw,
+                        pitch: targetPitch,
+                        cameraYaw: cameraYaw,
+                        cameraPitch: cameraPitch,
+                        size: canvasSize,
+                        halfYaw: halfYaw,
+                        halfPitch: halfPitch
+                    )
+                    let enemyHeight = canvasSize.height * 0.34
+                    let feet = CGPoint(x: point.x, y: point.y + enemyHeight * 0.55)
+                    SceneArt.drawEnemy(
+                        in: &context,
+                        at: feet,
+                        height: enemyHeight,
+                        hitRatio: 0.30,
+                        recoil: targetFiring ? CGFloat(max(0.55, recoil)) : 0,
+                        firing: targetFiring,
+                        hitFlash: CGFloat(flinch),
+                        time: t,
+                        flinch: CGFloat(flinch)
+                    )
+                    for tracer in tracers {
+                        let age = (t - tracer.start) / 0.26
+                        SceneArt.drawTracer(in: &context, from: tracer.from, to: tracer.to, progress: age, scale: tracer.scale)
+                    }
+                    for burst in bursts {
+                        let age = (t - burst.start) / 0.55
+                        SceneArt.drawHitBurst(in: &context, at: burst.point, progress: age, scale: burst.scale, seed: burst.seed, isHead: burst.isHead, dust: burst.dust)
+                    }
+                    for marker in hitMarkers {
+                        let age = (t - marker.start) / 0.32
+                        SceneArt.drawHitMarker(in: &context, at: marker.point, progress: age, kill: marker.kill, scale: marker.scale)
+                    }
+                    for number in damageNumbers {
+                        let age = (t - number.start) / 0.75
+                        SceneArt.drawDamageNumber(in: &context, at: number.point, text: number.text, progress: age, isHead: number.isHead, scale: number.scale)
+                    }
+                }
+                let anim = PlayerAnimation(
+                    time: t,
+                    lookYaw: cameraYaw / halfYaw,
+                    lookPitch: cameraPitch / halfPitch,
+                    move: move,
+                    strafe: strafe,
+                    recoil: recoil,
+                    firing: firing
                 )
-            )
+                SceneArt.drawPlayer(in: &context, size: canvasSize, mode: settings.cameraMode, anim: anim)
+                let center = CGPoint(x: canvasSize.width / 2, y: canvasSize.height / 2)
+                SceneArt.drawCrosshair(in: &context, at: center, scale: scale, spread: 1.0 + CGFloat(recoil * 1.1))
+                if let banner {
+                    let age = (t - bannerStart) / 1.0
+                    SceneArt.drawKillBanner(in: &context, size: canvasSize, progress: age, text: banner.text, kill: banner.kill)
+                }
+            }
+            .frame(width: size.width, height: size.height)
         }
-        .frame(width: size.width, height: size.height)
     }
 
     // MARK: - Input
@@ -143,6 +246,9 @@ struct TestView: View {
                 lastDragTime = now
                 let rawVelocity = abs(dx) / dt
                 smoothedVelocity = smoothedVelocity * 0.6 + rawVelocity * 0.4
+                inputMove = max(inputMove * 0.45, min(1, (abs(dx) + abs(dy)) / dt / 900.0))
+                strafeInput = max(-1, min(1, strafeInput * 0.5 + (dx / dt) / 900.0 * 0.5))
+                lastInputTime = now
 
                 let levelFactor = exp(CalibrationEngine.levelOffsets[levelIndex])
                 var accelFactor = 1.0
@@ -164,25 +270,34 @@ struct TestView: View {
         cameraPitch = min(halfPitch, max(-halfPitch, cameraPitch + pitch))
     }
 
+    private var isLandscapeRight: Bool {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let scene = scenes.first(where: { $0.activationState == .foregroundActive }) ?? scenes.first
+        return scene?.interfaceOrientation == .landscapeRight
+    }
+
     private func startGyroIfNeeded() {
-        stopGyro()
-        guard settings.gyroEnabled, motion.isDeviceMotionAvailable, phase == .playing else { return }
-        motion.deviceMotionUpdateInterval = 1.0 / 60.0
-        motion.startDeviceMotionUpdates(to: .main) { data, _ in
-            guard let data = data, phase == .playing else { return }
-            let factor = settings.gyroFactorForTest()
-            guard factor > 0 else { return }
-            // In landscape the screen-normal axis (z) is the yaw axis.
-            let yawDegreesPerSecond = -data.rotationRate.z * 180.0 / .pi
-            let pitchDegreesPerSecond = data.rotationRate.x * 180.0 / .pi
-            applyCameraDelta(yaw: yawDegreesPerSecond * factor / 60.0, pitch: pitchDegreesPerSecond * factor * 0.8 / 60.0)
-            gyroActive = true
+        guard settings.gyroEnabled, gyro.isAvailable, phase == .playing else {
+            gyro.stop()
+            return
         }
+        gyro.onRotation = { rateZ, rateY in
+            guard phase == .playing else { return }
+            let factor = model.settings.gyroFactorForTest()
+            guard factor > 0 else { return }
+            let delta = GyroMapper.delta(rateZ: rateZ, rateY: rateY, landscapeRight: isLandscapeRight, factor: factor, dt: 1.0 / 60.0)
+            applyCameraDelta(yaw: delta.yawDeg, pitch: delta.pitchDeg)
+            let now = Date.timeIntervalSinceReferenceDate
+            inputMove = max(inputMove * 0.55, min(1, (abs(delta.yawDeg) + abs(delta.pitchDeg)) / 2.6))
+            strafeInput = max(-1, min(1, strafeInput * 0.6 + delta.yawDeg / 2.6 * 0.4))
+            lastInputTime = now
+        }
+        gyro.start()
     }
 
     private func stopGyro() {
-        if motion.isDeviceMotionActive { motion.stopDeviceMotionUpdates() }
-        gyroActive = false
+        gyro.onRotation = nil
+        gyro.stop()
     }
 
     // MARK: - HUD
@@ -220,7 +335,7 @@ struct TestView: View {
                 if phase == .playing {
                     HStack(spacing: 6) {
                         hudChip(icon: "scope", text: "\(settings.cameraMode == "fpp" ? "FPP" : "TPP")")
-                        hudChip(icon: "gyroscope", text: settings.gyroEnabled ? (gyroAvailable ? (gyroActive ? "Gyro ✓" : "Gyro…") : "Gyro ✗") : "Gyro OFF", tint: settings.gyroEnabled ? Palette.green : Palette.muted)
+                        hudChip(icon: "gyroscope", text: settings.gyroEnabled ? (gyroAvailable ? "Gyro ON" : "Gyro ✗") : "Gyro OFF", tint: settings.gyroEnabled ? Palette.green : Palette.muted)
                         hudChip(icon: "rectangle.on.rectangle", text: settings.horizontalSwipeAcceleration ? "تسريع أفقي ON" : "أفقي OFF", tint: settings.horizontalSwipeAcceleration ? Palette.green : Palette.muted)
                         hudChip(icon: "hand.point.up.left.fill", text: "\(settings.activeScopes.count) اسكوب")
                     }
@@ -443,9 +558,19 @@ struct TestView: View {
         targetIndex = 0
         cameraYaw = 0
         cameraPitch = 0
-        cameraPitch = 0
         feedback = nil
         aimAssistBump = 0
+        lastShotTime = -10
+        lastHitTimeV = -10
+        lastInputTime = -10
+        inputMove = 0
+        strafeInput = 0
+        hitMarkers = []
+        damageNumbers = []
+        bursts = []
+        tracers = []
+        banner = nil
+        targetFiring = false
         phase = .playing
         spawnTarget()
         startGyroIfNeeded()
@@ -464,14 +589,26 @@ struct TestView: View {
         targetYaw = yaw
         targetPitch = pitch
         targetSpawn = Date()
+        targetRecoilKick = 0
+        targetHitFlash = 0
+        // Target dummy fires short bursts toward the player for realism, purely visual.
+        targetFiring = false
+        let fireSchedule: [(Double, Bool)] = [(0.85, true), (1.0, false), (1.13, true), (1.30, false), (1.43, true), (1.62, false)]
+        for (delay, on) in fireSchedule {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+                if phase == .playing { targetFiring = on }
+            }
+        }
     }
 
     private func fire() {
         guard phase == .playing else { return }
+        let nowT = Date.timeIntervalSinceReferenceDate
         let dx = cameraYaw - targetYaw
         let dy = cameraPitch - targetPitch
         let error = hypot(dx, dy)
         let hit = error <= hitRadius
+        let headshot = hit && abs(dy) < hitRadius * 0.28 && abs(dx) < hitRadius * 0.32
         let time = max(0, Date().timeIntervalSince(targetSpawn) * 1000.0)
         trials.append(CalibrationTrial(
             levelIndex: levelIndex,
@@ -480,22 +617,92 @@ struct TestView: View {
             errorDeg: error,
             hit: hit
         ))
-        if hit { Haptics.success() } else { Haptics.error() }
-        feedback = hit ? "إصابة ✓" : "خطأ"
-        feedbackGood = hit
+        let impact = SceneArt.screenPoint(yaw: targetYaw, pitch: targetPitch, cameraYaw: cameraYaw, cameraPitch: cameraPitch, size: sceneSize, halfYaw: halfYaw, halfPitch: halfPitch)
+        let scale = sceneScale
+        let center = CGPoint(x: sceneSize.width / 2, y: sceneSize.height / 2)
+        let muzzle = SceneArt.playerMuzzlePoint(size: sceneSize, mode: settings.cameraMode)
+
+        lastShotTime = nowT
+        let tracer = Tracer(from: muzzle, to: hit ? impact : center, start: nowT, scale: scale)
+        tracers.append(tracer)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+            tracers.removeAll { $0.id == tracer.id }
+        }
+
+        if hit {
+            Haptics.success()
+            feedback = headshot ? "هيدشوت!" : "إصابة ✓"
+            feedbackGood = true
+            let now = Date()
+            if now.timeIntervalSince(lastHitTime) < 0.85 { hitStreak += 1 } else { hitStreak = 1 }
+            lastHitTime = now
+            if headshot { lastHeadshot = true; Haptics.medium() }
+            targetHitFlash = 1.0
+            targetRecoilKick = 1.0
+            lastHitTimeV = nowT
+            let marker = HitMarker(point: impact, kill: false, scale: scale, start: nowT)
+            hitMarkers.append(marker)
+            let burst = HitBurst(point: impact, start: nowT, seed: Double.random(in: 0...10), isHead: headshot, dust: false, scale: scale)
+            bursts.append(burst)
+            let damage = headshot ? 112 : Int.random(in: 54...78)
+            let damageNumber = DamageNumber(point: CGPoint(x: impact.x + CGFloat.random(in: -18...18), y: impact.y - 16 * scale), text: "\(damage)", isHead: headshot, scale: scale, start: nowT)
+            damageNumbers.append(damageNumber)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.85) {
+                damageNumbers.removeAll { $0.id == damageNumber.id }
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+                bursts.removeAll { $0.id == burst.id }
+            }
+            if hitStreak == 3 || hitStreak == 5 || hitStreak == 8 {
+                let newBanner = BannerState(text: hitStreak == 8 ? "أداء أسطوري! \(hitStreak) إصابات متتالية" : "\(hitStreak) إصابات متتالية!", kill: hitStreak >= 8)
+                banner = newBanner
+                bannerStart = nowT
+                Haptics.medium()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
+                    if banner == newBanner { banner = nil }
+                }
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
+                hitMarkers.removeAll { $0.id == marker.id }
+            }
+        } else {
+            Haptics.error()
+            feedback = "خطأ"
+            feedbackGood = false
+            let burst = HitBurst(point: CGPoint(x: center.x + CGFloat.random(in: -24...24), y: center.y + CGFloat.random(in: 10...34)), start: nowT, seed: Double.random(in: 0...10), isHead: false, dust: true, scale: scale)
+            bursts.append(burst)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+                bursts.removeAll { $0.id == burst.id }
+            }
+        }
         showFirePulse = true
         muzzleFlash = 1.0
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
             showFirePulse = false
             muzzleFlash = 0
         }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.32) {
+            targetHitFlash = 0
+            targetRecoilKick = 0
+        }
         targetIndex += 1
         if targetIndex >= targetsPerLevel {
             advanceLevel()
         } else {
+            targetFiring = false
             spawnTarget()
             clearFeedbackLater()
         }
+    }
+
+    private var sceneSize: CGSize {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let scene = scenes.first(where: { $0.activationState == .foregroundActive }) ?? scenes.first
+        return scene?.keyWindow?.bounds.size ?? CGSize(width: 852, height: 393)
+    }
+
+    private var sceneScale: CGFloat {
+        min(sceneSize.height / 390.0, 1.6)
     }
 
     private func clearFeedbackLater() {
@@ -519,6 +726,9 @@ struct TestView: View {
                     cameraPitch = 0
                     lastDrag = .zero
                     smoothedVelocity = 0
+                    inputMove = 0
+                    strafeInput = 0
+                    lastInputTime = -10
                     spawnTarget()
                     phase = .playing
                     startGyroIfNeeded()

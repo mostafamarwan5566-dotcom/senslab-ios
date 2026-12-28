@@ -190,12 +190,26 @@ struct SensSettings: Codable, Equatable {
     }
 
     /// Degrees of aim rotation per degree of phone rotation while testing.
+    private func baseGyroFactor(sens: Double) -> Double {
+        0.60 + (sens / 400.0) * 1.40
+    }
+
     func gyroFactorForTest() -> Double {
         guard gyroEnabled else { return 0 }
         let zoomScopes: Set<String> = [Scope.x2.rawValue, Scope.x3.rawValue, Scope.x4.rawValue, Scope.x6.rawValue, Scope.x8.rawValue]
-        let usesAds = activeScopes.contains { zoomScopes.contains($0.rawValue) } && !activeScopes.contains { $0 == .tpp || $0 == .fpp || $0 == .redDot }
-        let sens = usesAds ? (gyroAdsEnabled ? gyroAdsSensitivity : gyroSensitivity) : gyroSensitivity
-        return 0.35 + Double(sens) / 400.0 * 0.95
+        let scopes = activeScopes
+        let hasZoom = scopes.contains { zoomScopes.contains($0.rawValue) }
+        let hasHip = scopes.contains { $0 == .tpp || $0 == .fpp || $0 == .redDot }
+        if hasZoom && !hasHip {
+            let sens = gyroAdsEnabled ? gyroAdsSensitivity : gyroSensitivity
+            return baseGyroFactor(sens: Double(sens))
+        }
+        if hasZoom && hasHip {
+            let camFactor = baseGyroFactor(sens: Double(gyroSensitivity))
+            guard gyroAdsEnabled else { return camFactor }
+            return (camFactor + baseGyroFactor(sens: Double(gyroAdsSensitivity))) / 2.0
+        }
+        return baseGyroFactor(sens: Double(gyroSensitivity))
     }
 }
 

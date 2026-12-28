@@ -35,6 +35,19 @@ final class AppModel: ObservableObject {
     private init() {
         load()
         isLoading = false
+        #if DEBUG
+        if UserDefaults.standard.bool(forKey: "senslab.debugTest") {
+            if let camera = UserDefaults.standard.string(forKey: "senslab.debugCamera") {
+                settings.cameraMode = camera
+            }
+            screen = .test
+        } else if UserDefaults.standard.bool(forKey: "senslab.debugRange") {
+            if let camera = UserDefaults.standard.string(forKey: "senslab.debugCamera") {
+                settings.cameraMode = camera
+            }
+            screen = .range
+        }
+        #endif
     }
 
     private func load() {

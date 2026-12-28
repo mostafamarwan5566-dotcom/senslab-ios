@@ -28,11 +28,46 @@ struct RangeView: View {
     @State private var muzzleFlash = 0.0
     @State private var showPattern = false
     @State private var showStats = true
+    @StateObject private var gyro = GyroController()
+    @State private var lastShotTime: Double = -10
+    @State private var lastHitTime: Double = -10
+    @State private var inputMove: Double = 0
+    @State private var strafeInput: Double = 0
+    @State private var lastInputTime: Double = -10
+    @State private var bursts: [HitBurst] = []
+    @State private var tracers: [Tracer] = []
+
+    struct HitBurst: Identifiable {
+        let id = UUID()
+        let point: CGPoint
+        let start: Double
+        let seed: Double
+        let isHead: Bool
+        let dust: Bool
+        let scale: CGFloat
+    }
+
+    struct Tracer: Identifiable {
+        let id = UUID()
+        let from: CGPoint
+        let to: CGPoint
+        let start: Double
+        let scale: CGFloat
+    }
 
     private let halfYaw = 45.0
     private let halfPitch = 26.0
     private let hitRadius = 2.4
-    private let motion = CMMotionManager()
+
+    private var sceneSize: CGSize {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let scene = scenes.first(where: { $0.activationState == .foregroundActive }) ?? scenes.first
+        return scene?.keyWindow?.bounds.size ?? CGSize(width: 852, height: 393)
+    }
+
+    private var sceneScale: CGFloat {
+        min(sceneSize.height / 390.0, 1.6)
+    }
 
     private var settings: SensSettings { model.settings }
 
@@ -94,70 +129,104 @@ struct RangeView: View {
     // MARK: - Scene
 
     private func scene(size: CGSize) -> some View {
-        Canvas { context, canvasSize in
-            let kick = CGFloat((recoilPitch + recoilYaw * 0.3) * 0.25)
-            SceneArt.drawWorld(
-                in: &context,
-                size: canvasSize,
-                cameraYaw: cameraYaw,
-                cameraPitch: cameraPitch,
-                halfYaw: halfYaw,
-                halfPitch: halfPitch
-            )
-            // Target dummy at world (0,0) — 50m away.
-            let targetPoint = SceneArt.screenPoint(
-                yaw: 0,
-                pitch: 0,
-                cameraYaw: cameraYaw,
-                cameraPitch: cameraPitch,
-                size: canvasSize,
-                halfYaw: halfYaw,
-                halfPitch: halfPitch
-            )
-            let enemyHeight = canvasSize.height * 0.37
-            // Hit-zone ellipse from world degrees
-            let rx = CGFloat(hitRadius / halfYaw) * canvasSize.width * 0.46
-            let ry = CGFloat(hitRadius / halfPitch) * canvasSize.height * 0.30
-            let ring = Path(ellipseIn: CGRect(x: targetPoint.x - rx, y: targetPoint.y - ry, width: rx * 2, height: ry * 2))
-            context.stroke(ring, with: .color(Palette.red.opacity(0.85)), style: StrokeStyle(lineWidth: 2, dash: [7, 5]))
-            SceneArt.drawEnemy(in: &context, at: targetPoint, height: enemyHeight, hitRatio: 0)
+        TimelineView(.animation) { timeline in
+            Canvas { context, canvasSize in
+                let t = timeline.date.timeIntervalSinceReferenceDate
+                let sinceShot = t - lastShotTime
+                let recoil = (sinceShot >= 0 && sinceShot < 1.2) ? exp(-sinceShot * 9.0) : 0
+                let sinceHit = t - lastHitTime
+                let flinch = (sinceHit >= 0 && sinceHit < 1.2) ? exp(-sinceHit * 6.5) : 0
+                let firing = recoil > 0.16
+                let inputAge = max(0, t - lastInputTime)
+                let move = max(0, min(1, inputMove * exp(-inputAge * 5.0)))
+                let strafe = strafeInput * exp(-inputAge * 3.0)
+                let scale = min(canvasSize.height / 390.0, 1.6)
 
-            // Bullet impacts in world space (offset from the target).
-            if shots.count > 1 {
-                var trail = Path()
+                SceneArt.drawWorld(
+                    in: &context,
+                    size: canvasSize,
+                    cameraYaw: cameraYaw,
+                    cameraPitch: cameraPitch,
+                    halfYaw: halfYaw,
+                    halfPitch: halfPitch,
+                    time: t
+                )
+                // Target dummy at world (0,0) — 50m away.
+                let targetPoint = SceneArt.screenPoint(
+                    yaw: 0,
+                    pitch: 0,
+                    cameraYaw: cameraYaw,
+                    cameraPitch: cameraPitch,
+                    size: canvasSize,
+                    halfYaw: halfYaw,
+                    halfPitch: halfPitch
+                )
+                let enemyHeight = canvasSize.height * 0.37
+                // Hit-zone ellipse from world degrees
+                let rx = CGFloat(hitRadius / halfYaw) * canvasSize.width * 0.46
+                let ry = CGFloat(hitRadius / halfPitch) * canvasSize.height * 0.30
+                let ring = Path(ellipseIn: CGRect(x: targetPoint.x - rx, y: targetPoint.y - ry, width: rx * 2, height: ry * 2))
+                context.stroke(ring, with: .color(Palette.red.opacity(0.85)), style: StrokeStyle(lineWidth: 2, dash: [7, 5]))
+                let feet = CGPoint(x: targetPoint.x, y: targetPoint.y + enemyHeight * 0.55)
+                SceneArt.drawEnemy(in: &context, at: feet, height: enemyHeight, hitRatio: 0, recoil: firing ? CGFloat(max(0.4, recoil * 0.6)) : 0, firing: false, hitFlash: CGFloat(flinch), time: t, flinch: CGFloat(flinch))
+
+                // Bullet tracers & impact bursts
+                for tracer in tracers {
+                    let age = (t - tracer.start) / 0.24
+                    SceneArt.drawTracer(in: &context, from: tracer.from, to: tracer.to, progress: age, scale: tracer.scale)
+                }
+                for burst in bursts {
+                    let age = (t - burst.start) / 0.55
+                    SceneArt.drawHitBurst(in: &context, at: burst.point, progress: age, scale: burst.scale, seed: burst.seed, isHead: burst.isHead, dust: burst.dust)
+                }
+
+                // Bullet impacts in world space (offset from the target).
+                if shots.count > 1 {
+                    var trail = Path()
+                    for (index, shot) in shots.enumerated() {
+                        let p = SceneArt.screenPoint(yaw: Double(shot.x), pitch: Double(shot.y), cameraYaw: cameraYaw, cameraPitch: cameraPitch, size: canvasSize, halfYaw: halfYaw, halfPitch: halfPitch)
+                        if index == 0 { trail.move(to: p) } else { trail.addLine(to: p) }
+                    }
+                    context.stroke(trail, with: .color(Palette.gold.opacity(0.45)), style: StrokeStyle(lineWidth: 1.6, lineJoin: .round))
+                }
                 for (index, shot) in shots.enumerated() {
                     let p = SceneArt.screenPoint(yaw: Double(shot.x), pitch: Double(shot.y), cameraYaw: cameraYaw, cameraPitch: cameraPitch, size: canvasSize, halfYaw: halfYaw, halfPitch: halfPitch)
-                    if index == 0 { trail.move(to: p) } else { trail.addLine(to: p) }
+                    let hit = index < shotHits.count && shotHits[index]
+                    let radius: CGFloat = hit ? 5 : 3.2
+                    context.fill(Path(ellipseIn: CGRect(x: p.x - radius, y: p.y - radius, width: radius * 2, height: radius * 2)), with: .color(hit ? Palette.red : Palette.bone.opacity(0.55)))
+                    if hit {
+                        context.stroke(Path(ellipseIn: CGRect(x: p.x - 9, y: p.y - 9, width: 18, height: 18)), with: .color(Palette.red.opacity(0.65)), lineWidth: 1.6)
+                    }
                 }
-                context.stroke(trail, with: .color(Palette.gold.opacity(0.45)), style: StrokeStyle(lineWidth: 1.6, lineJoin: .round))
-            }
-            for (index, shot) in shots.enumerated() {
-                let p = SceneArt.screenPoint(yaw: Double(shot.x), pitch: Double(shot.y), cameraYaw: cameraYaw, cameraPitch: cameraPitch, size: canvasSize, halfYaw: halfYaw, halfPitch: halfPitch)
-                let hit = index < shotHits.count && shotHits[index]
-                let radius: CGFloat = hit ? 5 : 3.2
-                context.fill(Path(ellipseIn: CGRect(x: p.x - radius, y: p.y - radius, width: radius * 2, height: radius * 2)), with: .color(hit ? Palette.red : Palette.bone.opacity(0.55)))
-                if hit {
-                    context.stroke(Path(ellipseIn: CGRect(x: p.x - 9, y: p.y - 9, width: 18, height: 18)), with: .color(Palette.red.opacity(0.65)), lineWidth: 1.6)
-                }
-            }
 
-            let bob = sin(Date().timeIntervalSinceReferenceDate * 2.2) * 1.4
-            SceneArt.drawPlayer(in: &context, size: canvasSize, mode: settings.cameraMode, recoilKick: kick * 0.35 + CGFloat(muzzleFlash * 5), bob: CGFloat(bob))
-            SceneArt.drawCrosshair(in: &context, at: CGPoint(x: canvasSize.width / 2, y: canvasSize.height / 2), scale: min(canvasSize.height / 390.0, 1.6) * 1.05)
-            if muzzleFlash > 0.05 {
-                SceneArt.drawMuzzleFlash(in: &context, at: CGPoint(x: canvasSize.width / 2 + 4, y: canvasSize.height / 2 - 4), scale: min(canvasSize.height / 390.0, 1.6) * 1.7, seed: muzzleFlash)
-            }
-            context.fill(
-                Path(CGRect(origin: .zero, size: canvasSize)),
-                with: .radialGradient(
-                    Gradient(colors: [.clear, .clear, Color.black.opacity(0.32)]),
-                    center: CGPoint(x: canvasSize.width / 2, y: canvasSize.height / 2),
-                    startRadius: 0,
-                    endRadius: max(canvasSize.width, canvasSize.height) * 0.72
+                let anim = PlayerAnimation(
+                    time: t,
+                    lookYaw: cameraYaw / halfYaw,
+                    lookPitch: cameraPitch / halfPitch,
+                    move: move,
+                    strafe: strafe,
+                    recoil: recoil,
+                    firing: firing
                 )
-            )
+                SceneArt.drawPlayer(in: &context, size: canvasSize, mode: settings.cameraMode, anim: anim)
+                SceneArt.drawCrosshair(in: &context, at: CGPoint(x: canvasSize.width / 2, y: canvasSize.height / 2), scale: scale * 1.05, spread: 1.0 + CGFloat(recoil * 1.1))
+                context.fill(
+                    Path(CGRect(origin: .zero, size: canvasSize)),
+                    with: .radialGradient(
+                        Gradient(colors: [.clear, .clear, Color.black.opacity(0.32)]),
+                        center: CGPoint(x: canvasSize.width / 2, y: canvasSize.height / 2),
+                        startRadius: 0,
+                        endRadius: max(canvasSize.width, canvasSize.height) * 0.72
+                    )
+                )
+            }
+            .frame(width: size.width, height: size.height)
         }
-        .frame(width: size.width, height: size.height)
+        .overlay(
+            Color.clear
+                .contentShape(Rectangle())
+                .gesture(lookGesture(size: size))
+        )
     }
 
     // MARK: - Input
@@ -181,6 +250,9 @@ struct RangeView: View {
                 // the weapon recoil itself (independent from your calibrated numbers).
                 baseYaw = min(halfYaw, max(-halfYaw, baseYaw + dx / Double(max(size.width, 1)) * 80.0 * accel))
                 basePitch = min(halfPitch, max(-halfPitch, basePitch - dy / Double(max(size.height, 1)) * 55.0))
+                inputMove = max(inputMove * 0.45, min(1, (abs(dx) + abs(dy)) / dt / 900.0))
+                strafeInput = max(-1, min(1, strafeInput * 0.5 + (dx / dt) / 900.0 * 0.5))
+                lastInputTime = now
             }
             .onEnded { _ in
                 lastDrag = .zero
@@ -188,23 +260,34 @@ struct RangeView: View {
             }
     }
 
+    private var isLandscapeRight: Bool {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let scene = scenes.first(where: { $0.activationState == .foregroundActive }) ?? scenes.first
+        return scene?.interfaceOrientation == .landscapeRight
+    }
+
     private func startGyroIfNeeded() {
-        stopGyro()
-        guard settings.gyroEnabled, motion.isDeviceMotionAvailable else { return }
-        motion.deviceMotionUpdateInterval = 1.0 / 60.0
-        motion.startDeviceMotionUpdates(to: .main) { data, _ in
-            guard let data = data else { return }
-            let factor = settings.gyroFactorForTest() * 0.8
-            guard factor > 0 else { return }
-            let yawDegPerSec = -data.rotationRate.z * 180.0 / .pi
-            let pitchDegPerSec = data.rotationRate.x * 180.0 / .pi
-            baseYaw = min(halfYaw, max(-halfYaw, baseYaw + yawDegPerSec * factor / 60.0))
-            basePitch = min(halfPitch, max(-halfPitch, basePitch + pitchDegPerSec * factor * 0.8 / 60.0))
+        guard settings.gyroEnabled, gyro.isAvailable else {
+            gyro.stop()
+            return
         }
+        gyro.onRotation = { rateZ, rateY in
+            let factor = model.settings.gyroFactorForTest() * 0.8
+            guard factor > 0 else { return }
+            let delta = GyroMapper.delta(rateZ: rateZ, rateY: rateY, landscapeRight: isLandscapeRight, factor: factor, dt: 1.0 / 60.0)
+            baseYaw = min(halfYaw, max(-halfYaw, baseYaw + delta.yawDeg))
+            basePitch = min(halfPitch, max(-halfPitch, basePitch + delta.pitchDeg))
+            let now = Date.timeIntervalSinceReferenceDate
+            inputMove = max(inputMove * 0.55, min(1, (abs(delta.yawDeg) + abs(delta.pitchDeg)) / 2.6))
+            strafeInput = max(-1, min(1, strafeInput * 0.6 + delta.yawDeg / 2.6 * 0.4))
+            lastInputTime = now
+        }
+        gyro.start()
     }
 
     private func stopGyro() {
-        if motion.isDeviceMotionActive { motion.stopDeviceMotionUpdates() }
+        gyro.onRotation = nil
+        gyro.stop()
     }
 
     // MARK: - HUD
@@ -508,6 +591,13 @@ struct RangeView: View {
         shotIndex = 0
         lastDrag = .zero
         smoothedVelocity = 0
+        inputMove = 0
+        strafeInput = 0
+        lastInputTime = -10
+        lastShotTime = -10
+        lastHitTime = -10
+        bursts = []
+        tracers = []
     }
 
     private func beginFiring() {
@@ -553,6 +643,33 @@ struct RangeView: View {
         shotIndex += 1
         shotFlash = true
         muzzleFlash = 1.0
+        let nowT = Date.timeIntervalSinceReferenceDate
+        lastShotTime = nowT
+        let size = sceneSize
+        let scale = sceneScale
+        let sTarget = SceneArt.screenPoint(yaw: 0, pitch: 0, cameraYaw: cameraYaw, cameraPitch: cameraPitch, size: size, halfYaw: halfYaw, halfPitch: halfPitch)
+        let center = CGPoint(x: size.width / 2, y: size.height / 2)
+        let impact = hit ? sTarget : center
+        let muzzle = SceneArt.playerMuzzlePoint(size: size, mode: settings.cameraMode)
+        let tracer = Tracer(from: muzzle, to: impact, start: nowT, scale: scale)
+        tracers.append(tracer)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.28) {
+            tracers.removeAll { $0.id == tracer.id }
+        }
+        if hit {
+            lastHitTime = nowT
+            let burst = HitBurst(point: sTarget, start: nowT, seed: Double.random(in: 0...10), isHead: false, dust: false, scale: scale)
+            bursts.append(burst)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+                bursts.removeAll { $0.id == burst.id }
+            }
+        } else {
+            let burst = HitBurst(point: CGPoint(x: center.x + CGFloat.random(in: -18...18), y: center.y + CGFloat.random(in: 8...28)), start: nowT, seed: Double.random(in: 0...10), isHead: false, dust: true, scale: scale)
+            bursts.append(burst)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+                bursts.removeAll { $0.id == burst.id }
+            }
+        }
         Haptics.light(0.6)
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.09) {
             shotFlash = false

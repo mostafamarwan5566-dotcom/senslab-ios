@@ -1,5 +1,53 @@
+import CoreMotion
 import UIKit
 import SwiftUI
+
+/// Retains a single CMMotionManager for the lifetime of the screen and
+/// delivers device rotation rates on the main queue. In landscape the aim
+/// axes are: roll around screen normal (rate.z → horizontal aim) and pitch
+/// around the screen's horizontal axis (rate.y → vertical aim).
+final class GyroController: ObservableObject {
+    private let manager = CMMotionManager()
+    /// (rotationRate.z, rotationRate.y) in radians/second
+    var onRotation: ((Double, Double) -> Void)?
+    private(set) var isRunning = false
+
+    var isAvailable: Bool { manager.isDeviceMotionAvailable }
+
+    func start() {
+        guard manager.isDeviceMotionAvailable else { return }
+        stop()
+        manager.deviceMotionUpdateInterval = 1.0 / 60.0
+        manager.startDeviceMotionUpdates(to: .main) { [weak self] data, _ in
+            guard let self = self, let data = data else { return }
+            self.onRotation?(data.rotationRate.z, data.rotationRate.y)
+        }
+        isRunning = true
+    }
+
+    func stop() {
+        if manager.isDeviceMotionActive {
+            manager.stopDeviceMotionUpdates()
+        }
+        isRunning = false
+    }
+}
+
+enum GyroMapper {
+    /// Converts device rotation rates into screen-space aim deltas (degrees).
+    /// - Parameters:
+    ///   - rateZ: rotation around the screen normal (roll / steering wheel) → horizontal aim
+    ///   - rateY: rotation around the phone's long axis → vertical aim
+    ///   - landscapeRight: true when UIInterfaceOrientation is landscapeRight
+    ///   - factor: how many camera degrees per phone degree
+    ///   - dt: frame time in seconds
+    static func delta(rateZ: Double, rateY: Double, landscapeRight: Bool, factor: Double, dt: Double) -> (yawDeg: Double, pitchDeg: Double) {
+        let screenRightSign: Double = landscapeRight ? -1.0 : 1.0
+        let yaw = -rateZ * 180.0 / .pi * factor * dt
+        let pitch = -rateY * screenRightSign * 180.0 / .pi * factor * dt
+        return (yaw, pitch)
+    }
+}
 
 enum Haptics {
     static func light(_ intensity: CGFloat = 0.5) {
