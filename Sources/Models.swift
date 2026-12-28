@@ -82,6 +82,14 @@ struct SensSettings: Codable, Equatable {
     var boostPercent: Double = 10
     /// Scopes the user wants to calibrate (others are left untouched).
     var selectedScopes: [String] = Scope.allCases.map { $0.rawValue }
+    /// Gameplay settings copied from PUBG Mobile.
+    var cameraMode: String = "tpp"
+    var gyroEnabled: Bool = true
+    var gyroAdsEnabled: Bool = true
+    var gyroSensitivity: Int = 300
+    var gyroAdsSensitivity: Int = 280
+    var horizontalSwipeAcceleration: Bool = false
+    var aimAssistEnabled: Bool = true
 
     init() {}
 
@@ -98,6 +106,14 @@ struct SensSettings: Codable, Equatable {
         adsEnabled = try container.decodeIfPresent(Bool.self, forKey: .adsEnabled) ?? true
         boostEnabled = try container.decodeIfPresent(Bool.self, forKey: .boostEnabled) ?? true
         boostPercent = try container.decodeIfPresent(Double.self, forKey: .boostPercent) ?? 10
+        let camera = try container.decodeIfPresent(String.self, forKey: .cameraMode) ?? "tpp"
+        cameraMode = (camera == "fpp") ? "fpp" : "tpp"
+        gyroEnabled = try container.decodeIfPresent(Bool.self, forKey: .gyroEnabled) ?? true
+        gyroAdsEnabled = try container.decodeIfPresent(Bool.self, forKey: .gyroAdsEnabled) ?? true
+        gyroSensitivity = max(0, min(400, try container.decodeIfPresent(Int.self, forKey: .gyroSensitivity) ?? 300))
+        gyroAdsSensitivity = max(0, min(400, try container.decodeIfPresent(Int.self, forKey: .gyroAdsSensitivity) ?? 280))
+        horizontalSwipeAcceleration = try container.decodeIfPresent(Bool.self, forKey: .horizontalSwipeAcceleration) ?? false
+        aimAssistEnabled = try container.decodeIfPresent(Bool.self, forKey: .aimAssistEnabled) ?? true
         if let stored = try container.decodeIfPresent([String].self, forKey: .selectedScopes) {
             let valid = stored.filter { Scope(rawValue: $0) != nil }
             selectedScopes = valid.isEmpty ? Scope.allCases.map { $0.rawValue } : valid
@@ -156,6 +172,30 @@ struct SensSettings: Codable, Equatable {
 
     var activeScopesTitle: String {
         activeScopes.map { $0.shortTitle }.joined(separator: " • ")
+    }
+
+    var cameraModeTitle: String {
+        cameraMode == "fpp" ? "FPP (من عين اللاعب)" : "TPP (من ورا اللاعب)"
+    }
+
+    var gyroSummary: String {
+        if !gyroEnabled { return "الجيروسكوب مقفول" }
+        var text = "جيروسكوب ON • \(gyroSensitivity)"
+        if gyroAdsEnabled {
+            text += " • ADS \(gyroAdsSensitivity)"
+        } else {
+            text += " • ADS Gyro مقفول"
+        }
+        return text
+    }
+
+    /// Degrees of aim rotation per degree of phone rotation while testing.
+    func gyroFactorForTest() -> Double {
+        guard gyroEnabled else { return 0 }
+        let zoomScopes: Set<String> = [Scope.x2.rawValue, Scope.x3.rawValue, Scope.x4.rawValue, Scope.x6.rawValue, Scope.x8.rawValue]
+        let usesAds = activeScopes.contains { zoomScopes.contains($0.rawValue) } && !activeScopes.contains { $0 == .tpp || $0 == .fpp || $0 == .redDot }
+        let sens = usesAds ? (gyroAdsEnabled ? gyroAdsSensitivity : gyroSensitivity) : gyroSensitivity
+        return 0.35 + Double(sens) / 400.0 * 0.95
     }
 }
 

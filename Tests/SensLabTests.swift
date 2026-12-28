@@ -160,6 +160,43 @@ final class SensLabTests: XCTestCase {
     }
 
     @MainActor
+    func testGameplaySettingsRoundTripAndSummaries() {
+        var settings = SensSettings()
+        settings.cameraMode = "fpp"
+        settings.gyroEnabled = true
+        settings.gyroAdsEnabled = false
+        settings.gyroSensitivity = 355
+        settings.gyroAdsSensitivity = 120
+        settings.horizontalSwipeAcceleration = true
+        settings.aimAssistEnabled = false
+        settings.selectedScopes = [Scope.tpp.rawValue, Scope.redDot.rawValue]
+        let data = try! JSONEncoder().encode(settings)
+        let decoded = try! JSONDecoder().decode(SensSettings.self, from: data)
+        XCTAssertEqual(decoded.cameraMode, "fpp")
+        XCTAssertTrue(decoded.gyroEnabled)
+        XCTAssertFalse(decoded.gyroAdsEnabled)
+        XCTAssertEqual(decoded.gyroSensitivity, 355)
+        XCTAssertEqual(decoded.gyroAdsSensitivity, 120)
+        XCTAssertTrue(decoded.horizontalSwipeAcceleration)
+        XCTAssertFalse(decoded.aimAssistEnabled)
+        XCTAssertEqual(decoded.activeScopes, [.tpp, .redDot])
+        XCTAssertTrue(decoded.cameraModeTitle.contains("FPP"))
+        XCTAssertTrue(decoded.gyroSummary.contains("355"))
+        XCTAssertGreaterThan(decoded.gyroFactorForTest(), 1.0)
+        var gyroOff = decoded
+        gyroOff.gyroEnabled = false
+        XCTAssertEqual(gyroOff.gyroFactorForTest(), 0)
+        // Legacy payload without gameplay fields upgrades safely.
+        let legacy = "{\"tpp\":123}".data(using: .utf8)!
+        let upgraded = try! JSONDecoder().decode(SensSettings.self, from: legacy)
+        XCTAssertEqual(upgraded.tpp, 123)
+        XCTAssertEqual(upgraded.cameraMode, "tpp")
+        XCTAssertTrue(upgraded.gyroEnabled)
+        XCTAssertFalse(upgraded.horizontalSwipeAcceleration)
+        XCTAssertEqual(upgraded.activeScopes.count, Scope.allCases.count)
+    }
+
+    @MainActor
     func testPresetsSaveApplyDelete() {
         let model = AppModel.shared
         let originalSettings = model.settings

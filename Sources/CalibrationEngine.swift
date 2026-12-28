@@ -145,6 +145,15 @@ enum CalibrationEngine {
         var advice: [String] = []
         advice.append("دقة إصابتك في الاختبار: \(Int((accuracy * 100).rounded()))% (\(totalHits) من \(totalShots) هدف) على سرعات مختلفة.")
         advice.append("الاسكوبات اللي اتظبطت: " + activeScopes.map { $0.title }.joined(separator: "، ") + ".")
+        advice.append("وضع الكاميرا وقت الاختبار: \(settings.cameraModeTitle) — لو بتلعب بالوضع التاني غيّره من الإعدادات واعد الاختبار عشان الأرقام تطلع أدق.")
+        if settings.gyroEnabled {
+            advice.append("الجيروسكوب كان مفعّل في الاختبار (حساسيته \(settings.gyroSensitivity)\(settings.gyroAdsEnabled ? " • ADS \(settings.gyroAdsSensitivity)" : " • ADS Gyro مقفول")). لو حساسية الجيروسكوب في لعبتك مختلفة، خلي الأرقام دي على نفس إعدادك بالظبط.")
+        } else {
+            advice.append("الجيروسكوب كان مقفول في الاختبار. لو بتلعب بجيروسكوب في ببجي فعّله هنا واعد الاختبار.")
+        }
+        if settings.horizontalSwipeAcceleration {
+            advice.append("تسريع التمرير الأفقي (Horizontal Swipe Acceleration) كان ON في الاختبار — وده بيزوّد حساسية السحب السريع زي ما هو في ببجي. اقفله في اللعبة وفي الاختبار لو مش عاجبك تسريعه.")
+        }
         advice.append("جرّب الأرقام الجديدة في الـTraining Ground قبل الرانكد، وخليك عليها 3–5 أيام قبل ما تحكم.")
         advice.append("الأرقام متوزعة حسب الزوم: المناظير الكبيرة بتاخد نسبة تغيير أقل عشان ما تهتزّش.")
         if settings.adsEnabled {

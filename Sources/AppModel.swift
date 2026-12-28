@@ -2,17 +2,21 @@ import Combine
 import Foundation
 import SwiftUI
 
+enum AppScreen {
+    case home, test, range, result
+}
+
 @MainActor
 final class AppModel: ObservableObject {
     static let shared = AppModel()
 
+    @Published var screen: AppScreen = .home
     @Published var settings = SensSettings() {
         didSet { if !isLoading { saveSettings() } }
     }
     @Published var result: CalibrationResult? {
         didSet { if !isLoading { saveResult() } }
     }
-    @Published var selectedTab = 0
     @Published var lastTrials: [CalibrationTrial] = []
     @Published var presets: [SensPreset] = [] {
         didSet { if !isLoading { savePresets() } }

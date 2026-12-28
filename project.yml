@@ -24,8 +24,8 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.senslab.ios
         PRODUCT_NAME: SensLab
-        MARKETING_VERSION: "1.1.0"
-        CURRENT_PROJECT_VERSION: "2"
+        MARKETING_VERSION: "1.2.0"
+        CURRENT_PROJECT_VERSION: "3"
         TARGETED_DEVICE_FAMILY: "1"
         CODE_SIGN_STYLE: Automatic
         CODE_SIGNING_REQUIRED: "NO"
@@ -41,14 +41,17 @@ targets:
         CFBundleDisplayName: SensLab
         CFBundleIconName: AppIcon
         CFBundleName: SensLab
-        CFBundleShortVersionString: "1.1.0"
-        CFBundleVersion: "2"
+        CFBundleShortVersionString: "1.2.0"
+        CFBundleVersion: "3"
         LSRequiresIPhoneOS: true
         UILaunchScreen: {}
         UIStatusBarStyle: UIStatusBarStyleLightContent
         UIApplicationSupportsIndirectInputEvents: true
         UISupportedInterfaceOrientations:
-          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        UIRequiresFullScreen: true
+        NSMotionUsageDescription: الجيروسكوب والحساسات مستخدمين في اختبار الحساسية والتصويب.
         ITSAppUsesNonExemptEncryption: false
 
   SensLabTests:
@@ -74,8 +77,8 @@ targets:
       properties:
         CFBundleDisplayName: SensLabTests
         CFBundleName: SensLabTests
-        CFBundleShortVersionString: "1.1.0"
-        CFBundleVersion: "2"
+        CFBundleShortVersionString: "1.2.0"
+        CFBundleVersion: "3"
 
 schemes:
   SensLab:

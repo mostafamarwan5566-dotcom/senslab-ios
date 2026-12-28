@@ -11,6 +11,7 @@ struct SensLabApp: App {
                 .preferredColorScheme(.dark)
                 .environment(\.layoutDirection, .rightToLeft)
                 .tint(Palette.red)
+                .statusBarHidden(true)
         }
     }
 }
@@ -19,21 +20,22 @@ struct RootView: View {
     @EnvironmentObject private var model: AppModel
 
     var body: some View {
-        TabView(selection: $model.selectedTab) {
-            HomeView()
-                .tabItem { Label("الرئيسية", systemImage: "house.fill") }
-                .tag(0)
-            TestView()
-                .tabItem { Label("الاختبار", systemImage: "scope") }
-                .tag(1)
-            RecoilView()
-                .tabItem { Label("الارتداد", systemImage: "flame.fill") }
-                .tag(2)
-            ResultView()
-                .tabItem { Label("النتيجة", systemImage: "chart.bar.fill") }
-                .tag(3)
+        ZStack {
+            switch model.screen {
+            case .home:
+                HomeView()
+                    .transition(.opacity)
+            case .test:
+                TestView()
+                    .transition(.opacity)
+            case .range:
+                RangeView()
+                    .transition(.opacity)
+            case .result:
+                ResultView()
+                    .transition(.opacity)
+            }
         }
-        .toolbarBackground(Palette.ink2, for: .tabBar)
-        .toolbarBackground(.visible, for: .tabBar)
+        .animation(.easeInOut(duration: 0.2), value: model.screen)
     }
 }
