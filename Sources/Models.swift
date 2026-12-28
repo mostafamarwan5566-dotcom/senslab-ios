@@ -88,6 +88,8 @@ struct SensSettings: Codable, Equatable {
     var gyroAdsEnabled: Bool = true
     var gyroSensitivity: Int = 300
     var gyroAdsSensitivity: Int = 280
+    var gyroInvertYaw: Bool = false
+    var gyroInvertPitch: Bool = false
     var horizontalSwipeAcceleration: Bool = false
     var aimAssistEnabled: Bool = true
 
@@ -112,6 +114,8 @@ struct SensSettings: Codable, Equatable {
         gyroAdsEnabled = try container.decodeIfPresent(Bool.self, forKey: .gyroAdsEnabled) ?? true
         gyroSensitivity = max(0, min(400, try container.decodeIfPresent(Int.self, forKey: .gyroSensitivity) ?? 300))
         gyroAdsSensitivity = max(0, min(400, try container.decodeIfPresent(Int.self, forKey: .gyroAdsSensitivity) ?? 280))
+        gyroInvertYaw = try container.decodeIfPresent(Bool.self, forKey: .gyroInvertYaw) ?? false
+        gyroInvertPitch = try container.decodeIfPresent(Bool.self, forKey: .gyroInvertPitch) ?? false
         horizontalSwipeAcceleration = try container.decodeIfPresent(Bool.self, forKey: .horizontalSwipeAcceleration) ?? false
         aimAssistEnabled = try container.decodeIfPresent(Bool.self, forKey: .aimAssistEnabled) ?? true
         if let stored = try container.decodeIfPresent([String].self, forKey: .selectedScopes) {
@@ -224,6 +228,29 @@ struct SensPreset: Codable, Identifiable, Equatable {
         self.name = name
         self.date = date
         self.settings = settings
+    }
+}
+
+/// Damage model for the calibration target (matches PUBG-style feedback:
+/// the target stays in place with 100 HP, body shots take it down in 3 hits
+/// and a headshot kills instantly).
+enum TargetHealth {
+    static let maxHP: Double = 100
+    static let bodyDamage: Double = 34
+    static let headDamage: Double = 100
+
+    static func damage(headshot: Bool) -> Double {
+        headshot ? headDamage : bodyDamage
+    }
+
+    /// Returns remaining HP, the damage actually shown on screen (capped at
+    /// the remaining HP so the last hit never displays more than the target had)
+    /// and whether this hit killed the target.
+    static func apply(headshot: Bool, to hp: Double) -> (remaining: Double, dealt: Double, killed: Bool) {
+        let current = max(0, hp)
+        let dealt = min(damage(headshot: headshot), current)
+        let remaining = max(0, current - dealt)
+        return (remaining, dealt, remaining <= 0.001)
     }
 }
 

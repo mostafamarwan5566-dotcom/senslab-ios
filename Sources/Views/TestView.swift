@@ -14,7 +14,7 @@ struct TestView: View {
 
     @State private var phase: Phase = .intro
     @State private var levelIndex = 0
-    @State private var targetIndex = 0
+    @State private var killsInLevel = 0
     @State private var trials: [CalibrationTrial] = []
 
     // Camera & target in world degrees
@@ -23,6 +23,10 @@ struct TestView: View {
     @State private var targetYaw: Double = 0
     @State private var targetPitch: Double = 0
     @State private var targetSpawn = Date()
+    @State private var targetHP: Double = 100
+    @State private var targetDead = false
+    @State private var targetDeathStart: Double = -10
+    @State private var spawnToken = UUID()
 
     @State private var lastDrag: CGSize = .zero
     @State private var lastDragTime: Double = 0
@@ -96,6 +100,7 @@ struct TestView: View {
     private let halfYaw = 45.0
     private let halfPitch = 26.0
     private let hitRadius = 6.0
+    private let targetMaxHP = 100.0
 
     private var gyroAvailable: Bool { gyro.isAvailable }
 
@@ -109,9 +114,21 @@ struct TestView: View {
             GeometryReader { geo in
                 ZStack {
                     scene(size: geo.size)
-                    Color.clear
-                        .contentShape(Rectangle())
-                        .gesture(lookGesture(size: geo.size))
+                    #if DEBUG
+                    if phase == .playing {
+                        Text(String(format: "YAW %.2f  PITCH %.2f", cameraYaw, cameraPitch))
+                            .font(.system(size: 10, weight: .heavy, design: .monospaced))
+                            .foregroundColor(Palette.gold)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(Palette.ink.opacity(0.65), in: Capsule())
+                            .accessibilityIdentifier("cameraReadout")
+                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+                            .padding(.top, 56)
+                            .padding(.trailing, 22)
+                            .environment(\.layoutDirection, .leftToRight)
+                    }
+                    #endif
                     hud
                     switch phase {
                     case .intro:
@@ -126,6 +143,8 @@ struct TestView: View {
                 }
                 .frame(width: geo.size.width, height: geo.size.height)
                 .environment(\.layoutDirection, .leftToRight)
+                .contentShape(Rectangle())
+                .simultaneousGesture(lookGesture(size: geo.size))
             }
         }
         .ignoresSafeArea()
@@ -183,16 +202,19 @@ struct TestView: View {
                     )
                     let enemyHeight = canvasSize.height * 0.34
                     let feet = CGPoint(x: point.x, y: point.y + enemyHeight * 0.55)
+                    let deathProgress = targetDead ? CGFloat(min(1, max(0, (t - targetDeathStart) / 0.55))) : 0
                     SceneArt.drawEnemy(
                         in: &context,
                         at: feet,
                         height: enemyHeight,
-                        hitRatio: 0.30,
-                        recoil: targetFiring ? CGFloat(max(0.55, recoil)) : 0,
-                        firing: targetFiring,
+                        hitRatio: targetDead ? 0 : 0.30,
+                        recoil: (targetFiring && !targetDead) ? CGFloat(max(0.55, recoil)) : 0,
+                        firing: targetFiring && !targetDead,
                         hitFlash: CGFloat(flinch),
                         time: t,
-                        flinch: CGFloat(flinch)
+                        flinch: CGFloat(flinch),
+                        deathProgress: deathProgress,
+                        hpRatio: targetDead ? -1 : CGFloat(targetHP / targetMaxHP)
                     )
                     for tracer in tracers {
                         let age = (t - tracer.start) / 0.26
@@ -270,10 +292,10 @@ struct TestView: View {
         cameraPitch = min(halfPitch, max(-halfPitch, cameraPitch + pitch))
     }
 
-    private var isLandscapeRight: Bool {
+    private var homeButtonOnLeft: Bool {
         let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
         let scene = scenes.first(where: { $0.activationState == .foregroundActive }) ?? scenes.first
-        return scene?.interfaceOrientation == .landscapeRight
+        return scene?.interfaceOrientation == .landscapeLeft
     }
 
     private func startGyroIfNeeded() {
@@ -281,11 +303,21 @@ struct TestView: View {
             gyro.stop()
             return
         }
-        gyro.onRotation = { rateZ, rateY in
+        gyro.onRotation = { rateX, rateY, gravityX, gravityY, dt in
             guard phase == .playing else { return }
             let factor = model.settings.gyroFactorForTest()
             guard factor > 0 else { return }
-            let delta = GyroMapper.delta(rateZ: rateZ, rateY: rateY, landscapeRight: isLandscapeRight, factor: factor, dt: 1.0 / 60.0)
+            let delta = GyroMapper.delta(
+                rateX: rateX,
+                rateY: rateY,
+                gravityX: gravityX,
+                gravityY: gravityY,
+                fallbackHomeButtonOnLeft: homeButtonOnLeft,
+                factor: factor,
+                dt: dt,
+                invertYaw: model.settings.gyroInvertYaw,
+                invertPitch: model.settings.gyroInvertPitch
+            )
             applyCameraDelta(yaw: delta.yawDeg, pitch: delta.pitchDeg)
             let now = Date.timeIntervalSinceReferenceDate
             inputMove = max(inputMove * 0.55, min(1, (abs(delta.yawDeg) + abs(delta.pitchDeg)) / 2.6))
@@ -326,7 +358,7 @@ struct TestView: View {
                                 .frame(width: index == levelIndex ? 24 : 13, height: 5)
                         }
                     }
-                    Text(phase == .playing ? "جولة \(levelIndex + 1)/\(levelCount) • هدف \(min(targetIndex + 1, targetsPerLevel))/\(targetsPerLevel)" : "اختبار الحساسية")
+                    Text(phase == .playing ? "جولة \(levelIndex + 1)/\(levelCount) • هدف \(min(killsInLevel + 1, targetsPerLevel))/\(targetsPerLevel)" : "اختبار الحساسية")
                         .font(.system(size: 11.5, weight: .heavy, design: .rounded))
                         .foregroundColor(Palette.bone)
                 }
@@ -334,9 +366,9 @@ struct TestView: View {
 
                 if phase == .playing {
                     HStack(spacing: 6) {
+                        hudChip(icon: "heart.fill", text: "HP \(Int(max(0, targetHP)))", tint: targetHP > 50 ? Palette.green : (targetHP > 25 ? Palette.gold : Palette.red))
                         hudChip(icon: "scope", text: "\(settings.cameraMode == "fpp" ? "FPP" : "TPP")")
                         hudChip(icon: "gyroscope", text: settings.gyroEnabled ? (gyroAvailable ? "Gyro ON" : "Gyro ✗") : "Gyro OFF", tint: settings.gyroEnabled ? Palette.green : Palette.muted)
-                        hudChip(icon: "rectangle.on.rectangle", text: settings.horizontalSwipeAcceleration ? "تسريع أفقي ON" : "أفقي OFF", tint: settings.horizontalSwipeAcceleration ? Palette.green : Palette.muted)
                         hudChip(icon: "hand.point.up.left.fill", text: "\(settings.activeScopes.count) اسكوب")
                     }
                 }
@@ -358,7 +390,7 @@ struct TestView: View {
 
             if phase == .playing {
                 HStack(alignment: .bottom) {
-                    Text("اسحب لتحريك الكاميرا\(settings.gyroEnabled && gyroAvailable ? " • أو ميل الموبايل للجيروسكوب" : "")")
+                    Text("اسحب لتحريك الكاميرا — الهدف ثابت والـHP بيقل لحد ما يقع")
                         .font(.system(size: 11.5, weight: .bold))
                         .foregroundColor(Palette.bone.opacity(0.75))
                         .padding(.horizontal, 11)
@@ -382,6 +414,7 @@ struct TestView: View {
                         }
                     }
                     .buttonStyle(.plain)
+                    .accessibilityIdentifier("fireButton")
                     .scaleEffect(showFirePulse ? 0.92 : 1.0)
                     .animation(.easeOut(duration: 0.1), value: showFirePulse)
                 }
@@ -421,7 +454,7 @@ struct TestView: View {
                             Spacer()
                             Tag(text: "18 هدف")
                         }
-                        Text("الكاميرا هي اللي بتلف والمؤشر في نص الشاشة. حرّك الكاميرا بالسحب بالإصبع (ولو الجيروسكوب مفعّل ميل الموبايل يحرّكها كمان)، صوّب على الشخصية اللي قدامك، واضغط «اضرب». 3 جولات بسرعات مختلفة من غير ما نقولك على أنهي واحدة.")
+                        Text("الكاميرا هي اللي بتلف والمؤشر في نص الشاشة. حرّك الكاميرا بالسحب بالإصبع (ولو الجيروسكوب مفعّل ميل الموبايل يحرّكها كمان)، صوّب على الهدف واضغط «اضرب». كل هدف معاه HP 100 وثابت في مكانه: الضربة في الجسم 34 والهيدشوت 100 — الهدف بيقع لما الـHP يخلص وبعدها يظهر هدف جديد في مكان تاني. 3 جولات بسرعات مختلفة من غير ما نقولك على أنهي واحدة.")
                             .font(.system(size: 12.5, weight: .semibold))
                             .foregroundColor(Palette.bone.opacity(0.9))
                             .environment(\.layoutDirection, .rightToLeft)
@@ -493,9 +526,11 @@ struct TestView: View {
     }
 
     private var finishedOverlay: some View {
-        let hits = trials.filter { $0.hit }.count
-        let total = max(trials.count, 1)
-        let avgTime = trials.isEmpty ? 0 : trials.map { $0.timeMs }.reduce(0, +) / Double(trials.count)
+        let kills = trials.filter { $0.hit }.count
+        let misses = trials.filter { !$0.hit }.count
+        let total = max(kills + misses, 1)
+        let killTimes = trials.filter { $0.hit }.map { $0.timeMs }
+        let avgTime = killTimes.isEmpty ? 0 : killTimes.reduce(0, +) / Double(killTimes.count)
         return ZStack {
             Color.black.opacity(0.55).ignoresSafeArea()
             Card(padding: 16, border: Palette.red.opacity(0.45)) {
@@ -506,9 +541,9 @@ struct TestView: View {
                         Spacer()
                     }
                     HStack(spacing: 8) {
-                        statBox(value: "\(hits)/\(total)", title: "أهداف مصابة")
-                        statBox(value: String(format: "%.0f ms", avgTime), title: "متوسط الوقت")
-                        statBox(value: "\(Int((Double(hits) / Double(total) * 100).rounded()))%", title: "الدقة")
+                        statBox(value: "\(kills)", title: "أهداف تم قضاؤها")
+                        statBox(value: String(format: "%.0f ms", avgTime), title: "متوسط وقت الهدف")
+                        statBox(value: "\(Int((Double(kills) / Double(total) * 100).rounded()))%", title: "الدقة")
                     }
                     .environment(\.layoutDirection, .rightToLeft)
                     if let result = model.result {
@@ -553,9 +588,10 @@ struct TestView: View {
     // MARK: - Logic
 
     private func startTest() {
+        transitionTask?.cancel()
         trials = []
         levelIndex = 0
-        targetIndex = 0
+        killsInLevel = 0
         cameraYaw = 0
         cameraPitch = 0
         feedback = nil
@@ -571,52 +607,71 @@ struct TestView: View {
         tracers = []
         banner = nil
         targetFiring = false
+        targetDead = false
+        targetHP = targetMaxHP
+        targetDeathStart = -10
+        hitStreak = 0
+        lastHitTime = Date.distantPast
+        lastDrag = .zero
+        smoothedVelocity = 0
         phase = .playing
         spawnTarget()
         startGyroIfNeeded()
     }
 
     private func spawnTarget() {
-        var yaw = 0.0
-        var pitch = 0.0
-        for _ in 0..<30 {
-            yaw = Double.random(in: -34...34)
-            pitch = Double.random(in: -11...13)
-            let dx = yaw - cameraYaw
-            let dy = pitch - cameraPitch
-            if hypot(dx, dy) >= 15 && hypot(dx, dy) <= 40 { break }
+        // TPP character sits on the left side, so spawn targets to the right
+        // of (or at most slightly left of) the current aim so the player
+        // character never blocks the target.
+        let yawOffset = Double.random(in: 12...36)
+        var yaw = max(-halfYaw + 2, min(halfYaw - 2, cameraYaw + yawOffset))
+        var pitch = max(-halfPitch + 4, min(halfPitch - 2, cameraPitch + Double.random(in: -8...11)))
+        if yaw - cameraYaw < 4 {
+            // When the camera is already at the far right, keep the target in
+            // view slightly to the right if possible, otherwise dead ahead.
+            yaw = min(halfYaw - 1, cameraYaw + 6)
+            if yaw - cameraYaw < 1 { yaw = cameraYaw }
         }
+        if abs(yaw - cameraYaw) < 4 && abs(pitch - cameraPitch) < 4 {
+            pitch = min(halfPitch - 2, cameraPitch + 7)
+        }
+        #if DEBUG
+        if UserDefaults.standard.bool(forKey: "senslab.debugCenterTarget") {
+            // Body-shot distance from the current aim (inside the 6° hit
+            // radius, outside the headshot box) for automated UI tests.
+            yaw = cameraYaw + 2.0
+            pitch = cameraPitch - 3.5
+        }
+        #endif
         targetYaw = yaw
         targetPitch = pitch
         targetSpawn = Date()
+        targetHP = targetMaxHP
+        targetDead = false
+        targetDeathStart = -10
         targetRecoilKick = 0
         targetHitFlash = 0
-        // Target dummy fires short bursts toward the player for realism, purely visual.
         targetFiring = false
+        feedback = nil
+        let token = UUID()
+        spawnToken = token
+        // Target dummy fires short bursts toward the player for realism, purely visual.
         let fireSchedule: [(Double, Bool)] = [(0.85, true), (1.0, false), (1.13, true), (1.30, false), (1.43, true), (1.62, false)]
         for (delay, on) in fireSchedule {
             DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
-                if phase == .playing { targetFiring = on }
+                if phase == .playing && spawnToken == token && !targetDead { targetFiring = on }
             }
         }
     }
 
     private func fire() {
-        guard phase == .playing else { return }
+        guard phase == .playing, !targetDead else { return }
         let nowT = Date.timeIntervalSinceReferenceDate
         let dx = cameraYaw - targetYaw
         let dy = cameraPitch - targetPitch
         let error = hypot(dx, dy)
         let hit = error <= hitRadius
         let headshot = hit && abs(dy) < hitRadius * 0.28 && abs(dx) < hitRadius * 0.32
-        let time = max(0, Date().timeIntervalSince(targetSpawn) * 1000.0)
-        trials.append(CalibrationTrial(
-            levelIndex: levelIndex,
-            multiplier: CalibrationEngine.levelOffsets[levelIndex],
-            timeMs: time,
-            errorDeg: error,
-            hit: hit
-        ))
         let impact = SceneArt.screenPoint(yaw: targetYaw, pitch: targetPitch, cameraYaw: cameraYaw, cameraPitch: cameraPitch, size: sceneSize, halfYaw: halfYaw, halfPitch: halfPitch)
         let scale = sceneScale
         let center = CGPoint(x: sceneSize.width / 2, y: sceneSize.height / 2)
@@ -630,22 +685,20 @@ struct TestView: View {
         }
 
         if hit {
-            Haptics.success()
-            feedback = headshot ? "هيدشوت!" : "إصابة ✓"
+            let result = TargetHealth.apply(headshot: headshot, to: targetHP)
+            let dealt = result.dealt
+            targetHP = result.remaining
+            let killed = result.killed
+            if headshot { lastHeadshot = true; Haptics.medium() } else { Haptics.light(0.8) }
+            feedback = killed ? (headshot ? "هيدشوت! الهدف وقع" : "الهدف وقع!") : (headshot ? "هيدشوت!" : "إصابة ✓")
             feedbackGood = true
-            let now = Date()
-            if now.timeIntervalSince(lastHitTime) < 0.85 { hitStreak += 1 } else { hitStreak = 1 }
-            lastHitTime = now
-            if headshot { lastHeadshot = true; Haptics.medium() }
             targetHitFlash = 1.0
-            targetRecoilKick = 1.0
             lastHitTimeV = nowT
-            let marker = HitMarker(point: impact, kill: false, scale: scale, start: nowT)
+            let marker = HitMarker(point: impact, kill: killed, scale: scale, start: nowT)
             hitMarkers.append(marker)
-            let burst = HitBurst(point: impact, start: nowT, seed: Double.random(in: 0...10), isHead: headshot, dust: false, scale: scale)
+            let burst = HitBurst(point: impact, start: nowT, seed: Double.random(in: 0...10), isHead: headshot || killed, dust: false, scale: scale)
             bursts.append(burst)
-            let damage = headshot ? 112 : Int.random(in: 54...78)
-            let damageNumber = DamageNumber(point: CGPoint(x: impact.x + CGFloat.random(in: -18...18), y: impact.y - 16 * scale), text: "\(damage)", isHead: headshot, scale: scale, start: nowT)
+            let damageNumber = DamageNumber(point: CGPoint(x: impact.x + CGFloat.random(in: -18...18), y: impact.y - 16 * scale), text: "\(Int(dealt.rounded()))", isHead: headshot, scale: scale, start: nowT)
             damageNumbers.append(damageNumber)
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.85) {
                 damageNumbers.removeAll { $0.id == damageNumber.id }
@@ -653,27 +706,74 @@ struct TestView: View {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
                 bursts.removeAll { $0.id == burst.id }
             }
-            if hitStreak == 3 || hitStreak == 5 || hitStreak == 8 {
-                let newBanner = BannerState(text: hitStreak == 8 ? "أداء أسطوري! \(hitStreak) إصابات متتالية" : "\(hitStreak) إصابات متتالية!", kill: hitStreak >= 8)
-                banner = newBanner
-                bannerStart = nowT
-                Haptics.medium()
-                DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
-                    if banner == newBanner { banner = nil }
-                }
-            }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
                 hitMarkers.removeAll { $0.id == marker.id }
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.32) {
+                targetHitFlash = 0
+            }
+
+            if killed {
+                // Trial is recorded once per killed target: time = spawn → kill,
+                // error = aim error on the killing shot.
+                targetDead = true
+                targetFiring = false
+                targetDeathStart = nowT
+                let killTime = max(0, Date().timeIntervalSince(targetSpawn) * 1000.0)
+                trials.append(CalibrationTrial(
+                    levelIndex: levelIndex,
+                    multiplier: CalibrationEngine.levelOffsets[levelIndex],
+                    timeMs: killTime,
+                    errorDeg: error,
+                    hit: true
+                ))
+                killsInLevel += 1
+                Haptics.success()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.32) {
+                    targetRecoilKick = 0
+                }
+                let now = Date()
+                if now.timeIntervalSince(lastHitTime) < 4.0 { hitStreak += 1 } else { hitStreak = 1 }
+                lastHitTime = now
+                if hitStreak == 3 || hitStreak == 5 || hitStreak == 8 {
+                    let newBanner = BannerState(text: hitStreak == 8 ? "أداء أسطوري! \(hitStreak) أهداف متتالية" : "\(hitStreak) أهداف متتالية!", kill: hitStreak >= 8)
+                    banner = newBanner
+                    bannerStart = nowT
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
+                        if banner == newBanner { banner = nil }
+                    }
+                }
+                let token = spawnToken
+                let levelDone = killsInLevel >= targetsPerLevel
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
+                    guard phase == .playing, spawnToken == token else { return }
+                    if levelDone {
+                        advanceLevel()
+                    } else {
+                        spawnTarget()
+                    }
+                }
+            } else {
+                clearFeedbackLater()
             }
         } else {
             Haptics.error()
             feedback = "خطأ"
             feedbackGood = false
+            // A missed shot is recorded as a miss so accuracy stays honest.
+            trials.append(CalibrationTrial(
+                levelIndex: levelIndex,
+                multiplier: CalibrationEngine.levelOffsets[levelIndex],
+                timeMs: 0,
+                errorDeg: error,
+                hit: false
+            ))
             let burst = HitBurst(point: CGPoint(x: center.x + CGFloat.random(in: -24...24), y: center.y + CGFloat.random(in: 10...34)), start: nowT, seed: Double.random(in: 0...10), isHead: false, dust: true, scale: scale)
             bursts.append(burst)
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
                 bursts.removeAll { $0.id == burst.id }
             }
+            clearFeedbackLater()
         }
         showFirePulse = true
         muzzleFlash = 1.0
@@ -682,16 +782,7 @@ struct TestView: View {
             muzzleFlash = 0
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.32) {
-            targetHitFlash = 0
             targetRecoilKick = 0
-        }
-        targetIndex += 1
-        if targetIndex >= targetsPerLevel {
-            advanceLevel()
-        } else {
-            targetFiring = false
-            spawnTarget()
-            clearFeedbackLater()
         }
     }
 
@@ -707,15 +798,16 @@ struct TestView: View {
 
     private func clearFeedbackLater() {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.55) {
-            if phase == .playing { feedback = nil }
+            if phase == .playing && !targetDead { feedback = nil }
         }
     }
 
     private func advanceLevel() {
         feedback = nil
+        targetFiring = false
         if levelIndex + 1 < levelCount {
             phase = .transition
-            targetIndex = 0
+            killsInLevel = 0
             transitionTask?.cancel()
             transitionTask = Task {
                 try? await Task.sleep(nanoseconds: 950_000_000)

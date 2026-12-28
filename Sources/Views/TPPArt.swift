@@ -28,7 +28,7 @@ extension SceneArt {
 
     private static func drawTPPPlayer(in ctx: inout GraphicsContext, size: CGSize, anim a: PlayerAnimation) {
         let t = a.time
-        let h = size.height * 0.84
+        let h = size.height * 0.60
         let s = h / 100.0
         let tc = CGFloat(t)
         let look = CGFloat(a.lookYaw)
@@ -42,8 +42,8 @@ extension SceneArt {
         let stepL = max(0, step) * move
         let stepR = max(0, -step) * move
         let bob = -abs(sin(stepPhase)) * 1.5 * move
-        let cx = size.width * 0.5 - h * 0.36 - look * h * 0.012
-        let baseY = size.height + h * 0.14
+        let cx = size.width * 0.27 - look * h * 0.018
+        let baseY = size.height + h * 0.02
 
         let outline = Color.black.opacity(0.5)
         let lw: CGFloat = 0.85

@@ -167,6 +167,8 @@ final class SensLabTests: XCTestCase {
         settings.gyroAdsEnabled = false
         settings.gyroSensitivity = 355
         settings.gyroAdsSensitivity = 120
+        settings.gyroInvertYaw = true
+        settings.gyroInvertPitch = true
         settings.horizontalSwipeAcceleration = true
         settings.aimAssistEnabled = false
         settings.selectedScopes = [Scope.tpp.rawValue, Scope.redDot.rawValue]
@@ -177,6 +179,8 @@ final class SensLabTests: XCTestCase {
         XCTAssertFalse(decoded.gyroAdsEnabled)
         XCTAssertEqual(decoded.gyroSensitivity, 355)
         XCTAssertEqual(decoded.gyroAdsSensitivity, 120)
+        XCTAssertTrue(decoded.gyroInvertYaw)
+        XCTAssertTrue(decoded.gyroInvertPitch)
         XCTAssertTrue(decoded.horizontalSwipeAcceleration)
         XCTAssertFalse(decoded.aimAssistEnabled)
         XCTAssertEqual(decoded.activeScopes, [.tpp, .redDot])
@@ -197,21 +201,69 @@ final class SensLabTests: XCTestCase {
     }
 
     func testGyroMapperSignsAndBothAxes() {
-        // Steering wheel to the right (negative z-rate) should turn aim to the right.
-        let right = GyroMapper.delta(rateZ: -1.0, rateY: 0, landscapeRight: false, factor: 1.0, dt: 0.5)
-        XCTAssertGreaterThan(right.yawDeg, 0)
-        XCTAssertEqual(right.pitchDeg, 0, accuracy: 0.0001)
-        // Horizontal axis responds to rate.y (not rate.x) in landscape.
-        let leftTilt = GyroMapper.delta(rateZ: 0, rateY: 1.0, landscapeRight: false, factor: 1.0, dt: 0.5)
-        let leftTiltLeft = GyroMapper.delta(rateZ: 0, rateY: 1.0, landscapeRight: true, factor: 1.0, dt: 0.5)
-        XCTAssertNotEqual(leftTilt.pitchDeg, 0)
-        XCTAssertEqual(leftTilt.pitchDeg, -leftTiltLeft.pitchDeg, accuracy: 0.0001)
-        let xRateIgnored = GyroMapper.delta(rateZ: 0, rateY: 0, landscapeRight: false, factor: 1.0, dt: 0.5)
-        XCTAssertEqual(xRateIgnored.yawDeg, 0)
-        XCTAssertEqual(xRateIgnored.pitchDeg, 0)
-        // Yaw is identical in both landscape orientations (rotation around screen normal).
-        let rightLandscape = GyroMapper.delta(rateZ: -1.0, rateY: 0, landscapeRight: true, factor: 1.0, dt: 0.5)
-        XCTAssertEqual(right.yawDeg, rightLandscape.yawDeg, accuracy: 0.0001)
+        let degPerRad = 180.0 / Double.pi
+        let dt = 0.5
+        // Home button on the left (UIInterfaceOrientation.landscapeLeft):
+        // device +X points to world-down on screen, so gravity ≈ (+1, 0, 0)
+        // and screen-up U = -X. Positive rotation about +X pans right and
+        // positive rotation about +Y tilts the camera up.
+        let leftYaw = GyroMapper.delta(rateX: 1.0, rateY: 0, gravityX: 1, gravityY: 0, fallbackHomeButtonOnLeft: true, factor: 1.0, dt: dt)
+        XCTAssertEqual(leftYaw.yawDeg, degPerRad * dt, accuracy: 0.0001)
+        XCTAssertEqual(leftYaw.pitchDeg, 0, accuracy: 0.0001)
+        let leftPitch = GyroMapper.delta(rateX: 0, rateY: 1.0, gravityX: 1, gravityY: 0, fallbackHomeButtonOnLeft: true, factor: 1.0, dt: dt)
+        XCTAssertEqual(leftPitch.pitchDeg, degPerRad * dt, accuracy: 0.0001)
+        XCTAssertEqual(leftPitch.yawDeg, 0, accuracy: 0.0001)
+        // Home button on the right (UIInterfaceOrientation.landscapeRight):
+        // device +X points to world-up, so gravity ≈ (-1, 0, 0) and both
+        // axis signs flip automatically from gravity.
+        let rightYaw = GyroMapper.delta(rateX: 1.0, rateY: 0, gravityX: -1, gravityY: 0, fallbackHomeButtonOnLeft: false, factor: 1.0, dt: dt)
+        XCTAssertEqual(rightYaw.yawDeg, -degPerRad * dt, accuracy: 0.0001)
+        let rightPitch = GyroMapper.delta(rateX: 0, rateY: 1.0, gravityX: -1, gravityY: 0, fallbackHomeButtonOnLeft: false, factor: 1.0, dt: dt)
+        XCTAssertEqual(rightPitch.pitchDeg, -degPerRad * dt, accuracy: 0.0001)
+        // Gravity-derived axes also handle an arbitrary orientation (phone
+        // rotated 45° in the screen plane): g = (√½, √½, 0) → U = (-√½, -√½).
+        let diag = GyroMapper.delta(rateX: 1.0, rateY: -1.0, gravityX: 0.70710678, gravityY: 0.70710678, fallbackHomeButtonOnLeft: true, factor: 1.0, dt: 1.0)
+        // yawRight = -(1*-√½ + -1*-√½) = 0 ; pitchUp = 1*-√½ - (-1*-√½) = -√2
+        XCTAssertEqual(diag.yawDeg, 0, accuracy: 0.001)
+        XCTAssertEqual(diag.pitchDeg, -2.0 * 0.70710678 * degPerRad, accuracy: 0.001)
+        // Flat phone falls back to the interface orientation (Home button left).
+        let flat = GyroMapper.delta(rateX: 1.0, rateY: 1.0, gravityX: 0, gravityY: 0, fallbackHomeButtonOnLeft: true, factor: 1.0, dt: dt)
+        XCTAssertEqual(flat.yawDeg, degPerRad * dt, accuracy: 0.0001)
+        XCTAssertEqual(flat.pitchDeg, degPerRad * dt, accuracy: 0.0001)
+        let flatRight = GyroMapper.delta(rateX: 1.0, rateY: 1.0, gravityX: 0, gravityY: 0, fallbackHomeButtonOnLeft: false, factor: 1.0, dt: dt)
+        XCTAssertEqual(flatRight.yawDeg, -degPerRad * dt, accuracy: 0.0001)
+        XCTAssertEqual(flatRight.pitchDeg, -degPerRad * dt, accuracy: 0.0001)
+        // Factor scales the delta, dt scales the delta.
+        let slow = GyroMapper.delta(rateX: 1.0, rateY: 1.0, gravityX: 1, gravityY: 0, fallbackHomeButtonOnLeft: true, factor: 0.5, dt: 1.0 / 60.0)
+        XCTAssertEqual(slow.yawDeg, degPerRad * 0.5 / 60.0, accuracy: 0.0001)
+        // User inversion toggles.
+        let invYaw = GyroMapper.delta(rateX: 1.0, rateY: 0, gravityX: 1, gravityY: 0, fallbackHomeButtonOnLeft: true, factor: 1.0, dt: dt, invertYaw: true)
+        XCTAssertEqual(invYaw.yawDeg, -degPerRad * dt, accuracy: 0.0001)
+        let invPitch = GyroMapper.delta(rateX: 0, rateY: 1.0, gravityX: 1, gravityY: 0, fallbackHomeButtonOnLeft: true, factor: 1.0, dt: dt, invertPitch: true)
+        XCTAssertEqual(invPitch.pitchDeg, -degPerRad * dt, accuracy: 0.0001)
+    }
+
+    func testTargetHealthDamageAndKill() {
+        // Body shots: 34 damage each → 3 hits to kill, target stays alive after 2.
+        var hp = TargetHealth.maxHP
+        var first = TargetHealth.apply(headshot: false, to: hp)
+        XCTAssertFalse(first.killed)
+        XCTAssertEqual(first.dealt, 34)
+        XCTAssertEqual(first.remaining, 66)
+        hp = first.remaining
+        var second = TargetHealth.apply(headshot: false, to: hp)
+        XCTAssertFalse(second.killed)
+        XCTAssertEqual(second.remaining, 32)
+        hp = second.remaining
+        var third = TargetHealth.apply(headshot: false, to: hp)
+        XCTAssertTrue(third.killed)
+        XCTAssertEqual(third.dealt, 32, "last hit shows only the HP the target had left")
+        XCTAssertEqual(third.remaining, 0)
+        // Headshot always kills in one hit.
+        let head = TargetHealth.apply(headshot: true, to: TargetHealth.maxHP)
+        XCTAssertTrue(head.killed)
+        XCTAssertEqual(head.dealt, 100)
+        XCTAssertEqual(head.remaining, 0)
     }
 
     @MainActor

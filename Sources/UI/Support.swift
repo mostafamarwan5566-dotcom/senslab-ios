@@ -3,24 +3,38 @@ import UIKit
 import SwiftUI
 
 /// Retains a single CMMotionManager for the lifetime of the screen and
-/// delivers device rotation rates on the main queue. In landscape the aim
-/// axes are: roll around screen normal (rate.z → horizontal aim) and pitch
-/// around the screen's horizontal axis (rate.y → vertical aim).
+/// delivers device rotation rates on the main queue.
+///
+/// In landscape the phone's short axis (device X) is vertical on screen and
+/// its long axis (device Y) is horizontal on screen. Which device axis points
+/// "up" on screen depends on which way the phone is held, so the gravity
+/// vector is delivered as well and the mapper derives the screen axes from it.
+/// Device Z (the in-plane "steering wheel" twist) must NOT be used for aiming.
 final class GyroController: ObservableObject {
     private let manager = CMMotionManager()
-    /// (rotationRate.z, rotationRate.y) in radians/second
-    var onRotation: ((Double, Double) -> Void)?
+    /// (rotationRateX, rotationRateY, gravityX, gravityY, dtSeconds)
+    /// rotation rates in radians/second, gravity in g units (device frame).
+    var onRotation: ((Double, Double, Double, Double, Double) -> Void)?
     private(set) var isRunning = false
+    private var lastTimestamp: TimeInterval?
 
     var isAvailable: Bool { manager.isDeviceMotionAvailable }
 
     func start() {
         guard manager.isDeviceMotionAvailable else { return }
         stop()
+        lastTimestamp = nil
         manager.deviceMotionUpdateInterval = 1.0 / 60.0
         manager.startDeviceMotionUpdates(to: .main) { [weak self] data, _ in
             guard let self = self, let data = data else { return }
-            self.onRotation?(data.rotationRate.z, data.rotationRate.y)
+            let timestamp = data.timestamp
+            var dt = 1.0 / 60.0
+            if let last = self.lastTimestamp {
+                let raw = timestamp - last
+                if raw > 0, raw < 0.12 { dt = raw }
+            }
+            self.lastTimestamp = timestamp
+            self.onRotation?(data.rotationRate.x, data.rotationRate.y, data.gravity.x, data.gravity.y, dt)
         }
         isRunning = true
     }
@@ -29,22 +43,55 @@ final class GyroController: ObservableObject {
         if manager.isDeviceMotionActive {
             manager.stopDeviceMotionUpdates()
         }
+        lastTimestamp = nil
         isRunning = false
     }
 }
 
 enum GyroMapper {
     /// Converts device rotation rates into screen-space aim deltas (degrees).
+    ///
+    /// The screen-space "up" axis is derived from gravity projected on the
+    /// device XY plane (screen plane): `U = -normalize(gravity.x, gravity.y)`.
+    /// `R = U × O` (O = device +Z, out of the screen) gives the screen-right
+    /// axis. Then:
+    /// - pan right  = rotation about -U → `-(rateX*Ux + rateY*Uy)`
+    /// - tilt up    = rotation about +R → `rateX*Uy - rateY*Ux`
+    ///
+    /// This works for both landscape orientations (and even while rotating the
+    /// phone) without relying on interface-orientation naming. When the phone
+    /// is nearly flat (gravity has almost no XY component) it falls back to
+    /// the interface orientation.
+    ///
     /// - Parameters:
-    ///   - rateZ: rotation around the screen normal (roll / steering wheel) → horizontal aim
-    ///   - rateY: rotation around the phone's long axis → vertical aim
-    ///   - landscapeRight: true when UIInterfaceOrientation is landscapeRight
-    ///   - factor: how many camera degrees per phone degree
-    ///   - dt: frame time in seconds
-    static func delta(rateZ: Double, rateY: Double, landscapeRight: Bool, factor: Double, dt: Double) -> (yawDeg: Double, pitchDeg: Double) {
-        let screenRightSign: Double = landscapeRight ? -1.0 : 1.0
-        let yaw = -rateZ * 180.0 / .pi * factor * dt
-        let pitch = -rateY * screenRightSign * 180.0 / .pi * factor * dt
+    ///   - rateX, rateY: device rotation rates in rad/s (device X/Y axes).
+    ///   - gravityX, gravityY: device gravity vector in g units.
+    ///   - fallbackHomeButtonOnLeft: true when UIInterfaceOrientation is
+    ///     `.landscapeLeft` (used only when the phone lies flat).
+    ///   - factor: camera degrees per phone degree.
+    ///   - dt: seconds since the previous motion sample.
+    static func delta(rateX: Double, rateY: Double, gravityX: Double = 1, gravityY: Double = 0, fallbackHomeButtonOnLeft: Bool = true, factor: Double, dt: Double, invertYaw: Bool = false, invertPitch: Bool = false) -> (yawDeg: Double, pitchDeg: Double) {
+        let gLen = hypot(gravityX, gravityY)
+        let ux: Double
+        let uy: Double
+        if gLen > 0.35 {
+            // Gravity points to world-down; screen-up is the opposite vector
+            // in the device XY plane.
+            ux = -gravityX / gLen
+            uy = -gravityY / gLen
+        } else {
+            // Phone is almost flat: use the interface orientation.
+            ux = fallbackHomeButtonOnLeft ? -1.0 : 1.0
+            uy = 0
+        }
+        // Screen-right R = U × O with O = (0, 0, 1) → (Uy, -Ux, 0)
+        let yawRightRate = -(rateX * ux + rateY * uy)
+        let pitchUpRate = rateX * uy - rateY * ux
+        let degPerRad = 180.0 / .pi
+        var yaw = yawRightRate * degPerRad * factor * dt
+        var pitch = pitchUpRate * degPerRad * factor * dt
+        if invertYaw { yaw = -yaw }
+        if invertPitch { pitch = -pitch }
         return (yaw, pitch)
     }
 }

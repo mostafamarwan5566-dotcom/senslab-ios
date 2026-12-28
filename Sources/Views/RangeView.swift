@@ -104,8 +104,6 @@ struct RangeView: View {
             GeometryReader { geo in
                 ZStack {
                     scene(size: geo.size)
-                        .contentShape(Rectangle())
-                        .gesture(lookGesture(size: geo.size))
                     hud(size: geo.size)
                     if showPattern {
                         patternPanel
@@ -113,6 +111,8 @@ struct RangeView: View {
                 }
                 .frame(width: geo.size.width, height: geo.size.height)
                 .environment(\.layoutDirection, .leftToRight)
+                .contentShape(Rectangle())
+                .simultaneousGesture(lookGesture(size: geo.size))
             }
         }
         .ignoresSafeArea()
@@ -222,11 +222,6 @@ struct RangeView: View {
             }
             .frame(width: size.width, height: size.height)
         }
-        .overlay(
-            Color.clear
-                .contentShape(Rectangle())
-                .gesture(lookGesture(size: size))
-        )
     }
 
     // MARK: - Input
@@ -260,10 +255,10 @@ struct RangeView: View {
             }
     }
 
-    private var isLandscapeRight: Bool {
+    private var homeButtonOnLeft: Bool {
         let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
         let scene = scenes.first(where: { $0.activationState == .foregroundActive }) ?? scenes.first
-        return scene?.interfaceOrientation == .landscapeRight
+        return scene?.interfaceOrientation == .landscapeLeft
     }
 
     private func startGyroIfNeeded() {
@@ -271,10 +266,20 @@ struct RangeView: View {
             gyro.stop()
             return
         }
-        gyro.onRotation = { rateZ, rateY in
+        gyro.onRotation = { rateX, rateY, gravityX, gravityY, dt in
             let factor = model.settings.gyroFactorForTest() * 0.8
             guard factor > 0 else { return }
-            let delta = GyroMapper.delta(rateZ: rateZ, rateY: rateY, landscapeRight: isLandscapeRight, factor: factor, dt: 1.0 / 60.0)
+            let delta = GyroMapper.delta(
+                rateX: rateX,
+                rateY: rateY,
+                gravityX: gravityX,
+                gravityY: gravityY,
+                fallbackHomeButtonOnLeft: homeButtonOnLeft,
+                factor: factor,
+                dt: dt,
+                invertYaw: model.settings.gyroInvertYaw,
+                invertPitch: model.settings.gyroInvertPitch
+            )
             baseYaw = min(halfYaw, max(-halfYaw, baseYaw + delta.yawDeg))
             basePitch = min(halfPitch, max(-halfPitch, basePitch + delta.pitchDeg))
             let now = Date.timeIntervalSinceReferenceDate

@@ -386,6 +386,19 @@ struct HomeView: View {
                             set: { model.settings.gyroAdsSensitivity = Int($0) }
                         ), range: 0...400, tint: Palette.green)
                     }
+                    HStack(spacing: 10) {
+                        settingToggle(
+                            title: "عكس الجيروسكوب يمين/شمال",
+                            subtitle: "لو الميل يمين لُف شمال بدّل ده.",
+                            isOn: $model.settings.gyroInvertYaw
+                        )
+                        settingToggle(
+                            title: "عكس الجيروسكوب فوق/تحت",
+                            subtitle: "لو الميل لفوق لُف تحت بدّل ده.",
+                            isOn: $model.settings.gyroInvertPitch
+                        )
+                    }
+                    .padding(.vertical, 2)
                 }
 
                 settingToggle(

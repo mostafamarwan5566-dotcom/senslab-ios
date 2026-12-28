@@ -16,7 +16,7 @@ private func _elim(_ ctx: inout GraphicsContext, _ points: [CGPoint], width: CGF
 extension SceneArt {
     // MARK: - Enemy soldier (animated front view)
 
-    static func drawEnemy(in context: inout GraphicsContext, at feetCenter: CGPoint, height: CGFloat, hitRatio: CGFloat = 0.30, recoil: CGFloat = 0, firing: Bool = false, isDead: Bool = false, hitFlash: CGFloat = 0, time: Double = 0, flinch: CGFloat = 0, deathProgress: CGFloat = 0) {
+    static func drawEnemy(in context: inout GraphicsContext, at feetCenter: CGPoint, height: CGFloat, hitRatio: CGFloat = 0.30, recoil: CGFloat = 0, firing: Bool = false, isDead: Bool = false, hitFlash: CGFloat = 0, time: Double = 0, flinch: CGFloat = 0, deathProgress: CGFloat = 0, hpRatio: CGFloat = -1) {
         guard height > 10 else { return }
         let s = height / 100.0
         let t = time
@@ -394,6 +394,35 @@ extension SceneArt {
                         body.stroke(ring, with: .color(Palette.red.opacity(0.9)), style: StrokeStyle(lineWidth: 1.9, dash: [4.5, 3.0]))
                         body.stroke(Path(ellipseIn: CGRect(x: center.x - rx * 0.55, y: center.y - ry * 0.55, width: rx * 1.1, height: ry * 1.1)), with: .color(Palette.red.opacity(0.35)), lineWidth: 1.3)
                         body.fill(Path(ellipseIn: CGRect(x: center.x - 2.2, y: center.y - 2.2, width: 4.4, height: 4.4)), with: .color(Palette.red))
+                    }
+
+                    // ---- HP bar above the target ----
+                    if hpRatio >= 0 {
+                        let clamped = max(0, min(1, hpRatio))
+                        let barW: CGFloat = 34
+                        let barH: CGFloat = 3.8
+                        let bx = -barW / 2
+                        let by: CGFloat = -113.0
+                        let plate = Path(roundedRect: CGRect(x: bx - 1.6, y: by - 1.6, width: barW + 3.2, height: barH + 3.2), cornerRadius: 2.4)
+                        body.fill(plate, with: .color(Color.black.opacity(0.62)))
+                        body.stroke(plate, with: .color(Color.white.opacity(0.3)), lineWidth: 0.6)
+                        if clamped > 0.001 {
+                            let fillW = barW * clamped
+                            let fillPath = Path(roundedRect: CGRect(x: bx, y: by, width: fillW, height: barH), cornerRadius: 1.6)
+                            let barColor: Color = clamped > 0.5 ? Color(hex: 0x47D98A) : (clamped > 0.25 ? Color(hex: 0xF2C14E) : Color(hex: 0xFF4D4D))
+                            body.fill(fillPath, with: .color(barColor))
+                            body.fill(Path(roundedRect: CGRect(x: bx + 0.4, y: by + 0.4, width: max(0, fillW - 0.8), height: 1.1), cornerRadius: 0.55), with: .color(Color.white.opacity(0.22)))
+                        }
+                        for i in 1..<4 {
+                            let tx = bx + barW * CGFloat(i) / 4
+                            body.fill(Path(CGRect(x: tx - 0.25, y: by, width: 0.5, height: barH)), with: .color(Color.black.opacity(0.45)))
+                        }
+                        body.draw(
+                            Text("\(Int((clamped * 100).rounded())) HP")
+                                .font(.system(size: 7.0, weight: .heavy, design: .rounded))
+                                .foregroundColor(Color.white.opacity(0.94)),
+                            at: _ep(0, by - 8.6)
+                        )
                     }
                 }
             }

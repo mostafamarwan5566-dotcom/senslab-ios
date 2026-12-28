@@ -185,10 +185,10 @@ enum SceneArt {
         if mode == "fpp" {
             return CGPoint(x: size.width * 0.60, y: size.height * 0.41)
         }
-        let h = size.height * 0.84
+        let h = size.height * 0.60
         let s = h / 100.0
-        let cx = size.width * 0.5 - h * 0.36
-        let baseY = size.height + h * 0.14
+        let cx = size.width * 0.27
+        let baseY = size.height + h * 0.02
         return CGPoint(x: cx + 29 * s, y: baseY - 83 * s)
     }
 
