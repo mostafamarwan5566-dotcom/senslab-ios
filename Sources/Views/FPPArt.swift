@@ -19,15 +19,16 @@ extension SceneArt {
     static func drawFPVGun(in ctx: inout GraphicsContext, size: CGSize, anim a: PlayerAnimation) {
         let s = size.height / 100.0
         let t = a.time
-        let tc = CGFloat(t)
-        let look = CGFloat(a.lookYaw)
-        let pitch = CGFloat(a.lookPitch)
-        let strafe = CGFloat(a.strafe)
-        let move = CGFloat(max(0, min(1, a.move)))
+        // Like the reference site, the first-person weapon stays steady while
+        // aiming: no idle bob, breathing or look-sway. It only kicks upward on
+        // firing (the `rec` impulse).
+        let look: CGFloat = 0
+        let pitch: CGFloat = 0
+        let strafe: CGFloat = 0
         let rec = CGFloat(max(0, min(1, a.recoil)))
         let firing = a.firing || rec > 0.14
-        let bob = sin(tc * 10.0) * 1.1 * move
-        let breath = sin(tc * 1.7) * 0.35
+        let bob: CGFloat = 0
+        let breath: CGFloat = 0
 
         let cx = size.width * 0.70 + (-look * 2.4 + strafe * 1.6) * s
         let baseY = size.height * 1.035 + (pitch * 1.8 + bob + rec * 2.2 + breath) * s
@@ -56,7 +57,7 @@ extension SceneArt {
         ctx.drawLayer { layer in
             layer.translateBy(x: cx, y: baseY)
             layer.scaleBy(x: s, y: s)
-            layer.rotate(by: .degrees(Double(-look * 1.4 - strafe * 1.2 + rec * 2.6 + sin(t * 1.3) * 0.25)))
+            layer.rotate(by: .degrees(Double(-look * 1.4 - strafe * 1.2 + rec * 2.6)))
 
             // ---- Left supporting arm (sleeve + glove wrist), mostly behind the handguard ----
             let wristL = toOuter(-1.0, -24.0)

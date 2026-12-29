@@ -30,19 +30,18 @@ extension SceneArt {
         let t = a.time
         let h = size.height * 0.60
         let s = h / 100.0
-        let tc = CGFloat(t)
-        let look = CGFloat(a.lookYaw)
-        let strafe = CGFloat(a.strafe)
-        let move = CGFloat(max(0, min(1, a.move)))
-        let rec = CGFloat(max(0, min(1, a.recoil)))
-        let breath = CGFloat(sin(t * 1.85)) * 0.55
-        let sway = CGFloat(sin(t * 0.85))
-        let stepPhase = tc * 10.5
-        let step = sin(stepPhase)
-        let stepL = max(0, step) * move
-        let stepR = max(0, -step) * move
-        let bob = -abs(sin(stepPhase)) * 1.5 * move
-        let cx = size.width * 0.27 - look * h * 0.018
+        // Like the reference site, the player character stays in a fixed aim
+        // stance: it does not walk, bob, breathe or swing when aiming. Only
+        // the muzzle flash/smoke reacts to firing.
+        let look: CGFloat = 0
+        let strafe: CGFloat = 0
+        let rec: CGFloat = 0
+        let breath: CGFloat = 0
+        let sway: CGFloat = 0
+        let stepL: CGFloat = 0
+        let stepR: CGFloat = 0
+        let bob: CGFloat = 0
+        let cx = size.width * 0.27
         let baseY = size.height + h * 0.02
 
         let outline = Color.black.opacity(0.5)
@@ -56,7 +55,6 @@ extension SceneArt {
 
         ctx.drawLayer { layer in
             layer.translateBy(x: cx + sway * 0.8 * s, y: baseY + (bob + breath * 0.25) * s)
-            layer.rotate(by: .degrees(Double(look * 1.6 + strafe * 2.0)))
             layer.scaleBy(x: s, y: s)
 
             // ---- Legs (back view) ----

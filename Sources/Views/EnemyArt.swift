@@ -25,14 +25,15 @@ extension SceneArt {
         let rec = Double(max(0, min(1, recoil)))
         let flash = max(fl, max(0.0, min(1.0, Double(hitFlash))))
 
-        let strafe = sin(t * 0.62)
-        let strafeVel = cos(t * 0.62)
-        let moving = abs(strafeVel)
-        let stepPhase = t * 9.0
-        let stepL = sin(stepPhase)
-        let stepR = -stepL
-        let bob = -abs(sin(stepPhase)) * 1.4 * moving
-        let breath = sin(t * 2.0) * 0.5
+        // The target stands still in an aim stance (no side-stepping, bob or
+        // breathing) — only hit flinch, firing kick and the death fall move it.
+        let strafe: Double = 0
+        let strafeVel: Double = 0
+        let moving: Double = 0
+        let stepL: Double = 0
+        let stepR: Double = 0
+        let bob: Double = 0
+        let breath: Double = 0
 
         let outline = Color.black.opacity(0.5)
         let lw: CGFloat = 0.85
@@ -185,7 +186,7 @@ extension SceneArt {
                         }
 
                         // ---- Neck & head ----
-                        let headRot = strafe * 3.0 + sin(t * 0.9) * 2.0 + fl * -8.0
+                        let headRot = strafe * 3.0 + fl * -8.0
                         let aimJolt = CGFloat(rec) * 1.2
                         upper.drawLayer { head in
                             let neck = Path(roundedRect: CGRect(x: -3.8, y: -89.2, width: 7.6, height: 9.0), cornerRadius: 2.4)
